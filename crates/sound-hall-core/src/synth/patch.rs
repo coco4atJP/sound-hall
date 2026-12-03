@@ -313,3 +313,11 @@ pub struct PresetMetadata {
     pub pitch_range: (u8, u8),
     pub patch: SynthEngineKind,
 }
+
+impl PresetMetadata {
+    /// Whether the instrument's undamped strings resonate in sympathy under the sustain
+    /// pedal (acoustic and electro-acoustic pianos).
+    pub fn has_string_resonance(&self) -> bool {
+        matches!(self.patch, SynthEngineKind::HammeredString(_))
+    }
+}

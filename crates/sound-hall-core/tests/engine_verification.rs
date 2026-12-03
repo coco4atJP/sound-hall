@@ -858,3 +858,62 @@ fn verify_wagakki_bank_select_and_voices() {
         assert!(audio.iter().all(|s| s.is_finite()) && rms(&audio) > 0.01);
     }
 }
+
+#[test]
+fn verify_piano_register_decay_dampers_and_pedal_resonance() {
+    let sr = 44100.0_f32;
+    let level = |buf: &[f32], from: f32, to: f32| {
+        rms(&buf[(from * sr) as usize * 2..(to * sr) as usize * 2]).max(1e-12)
+    };
+    // Treble strings must keep ringing: C6 still within 30 dB after one second, and the
+    // top of the keyboard is audible for well over half a second.
+    for &(note, max_drop_db) in &[(84u8, 30.0_f32), (96, 40.0), (108, 55.0)] {
+        let buf = render_dry_note(0, note, 90, 1.2);
+        let drop = 20.0 * (level(&buf, 0.0, 0.05) / level(&buf, 1.0, 1.1)).log10();
+        assert!(
+            drop < max_drop_db,
+            "piano note {note} dies too fast: {drop:.1} dB after 1 s"
+        );
+    }
+
+    // Releasing a damped key stops the string; the undamped top strings ring on.
+    let released_ratio = |note: u8| {
+        let mut engine = SoundHallEngine::new(sr);
+        engine.set_reverb_mix(0.0);
+        engine.set_chorus_mix(0.0);
+        engine.note_on(0, note, 90);
+        let mut held = vec![0.0_f32; (0.3 * sr) as usize * 2];
+        engine.render_stereo(&mut held);
+        engine.note_off(0, note);
+        let mut after = vec![0.0_f32; (0.6 * sr) as usize * 2];
+        engine.render_stereo(&mut after);
+        rms(&after[(0.5 * sr) as usize * 2..]) / rms(&held[(0.2 * sr) as usize * 2..]).max(1e-9)
+    };
+    assert!(released_ratio(60) < 0.01, "damper must stop middle C");
+    assert!(
+        released_ratio(96) > 0.05,
+        "top strings have no dampers and must keep ringing after release"
+    );
+
+    // Sustain pedal: open strings resonate in sympathy and add energy to the decay.
+    let tail = |pedal: bool| {
+        let mut engine = SoundHallEngine::new(sr);
+        engine.set_reverb_mix(0.0);
+        engine.set_chorus_mix(0.0);
+        if pedal {
+            engine.control_change(0, 64, 127);
+        }
+        for n in [48u8, 60, 64, 67] {
+            engine.note_on(0, n, 90);
+        }
+        let mut buf = vec![0.0_f32; (2.0 * sr) as usize * 2];
+        engine.render_stereo(&mut buf);
+        assert!(buf.iter().all(|s| s.is_finite()));
+        level(&buf, 1.5, 2.0)
+    };
+    let gain_db = 20.0 * (tail(true) / tail(false)).log10();
+    assert!(
+        (0.2..6.0).contains(&gain_db),
+        "pedal resonance should be audible but subtle: {gain_db:+.1} dB"
+    );
+}

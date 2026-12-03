@@ -1,11 +1,11 @@
 use std::f32::consts::PI;
 
 use crate::dsp::envelope::{Adsr, AdsrParams, Lfo};
-use crate::dsp::filter::{BodyResonator, FormantBank, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
+use crate::dsp::filter::{FormantBank, InstrumentBody, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
 use crate::dsp::math::{flush_denormal, midi_to_hz, soft_limit, Rng};
 use crate::dsp::modal::ModalBank;
 use crate::dsp::oscillator::{PolyBlepOsc, Waveform};
-use crate::dsp::waveguide::{BowedStringModel, PluckedStringModel, WindBoreModel};
+use crate::dsp::waveguide::{BowedStringModel, PluckedStringModel, StringDecay, WindBoreModel};
 
 use super::patch::{
     BowedParams, FmAlgorithm, FmParams, HammeredParams, ModalParams, OrganParams, PluckedParams,
@@ -43,12 +43,60 @@ fn piano_inharmonicity(note: f32) -> f32 {
     10.0_f32.powf(lg)
 }
 
+/// Piecewise log-linear interpolation of `table` (`(x, y)` pairs, ascending `x`).
+fn interp_log(x: f32, table: &[(f32, f32)]) -> f32 {
+    let first = table[0];
+    let last = table[table.len() - 1];
+    if x <= first.0 {
+        return first.1;
+    }
+    if x >= last.0 {
+        return last.1;
+    }
+    for w in table.windows(2) {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        if x <= x1 {
+            let t = (x - x0) / (x1 - x0);
+            return (y0.ln() + (y1.ln() - y0.ln()) * t).exp();
+        }
+    }
+    last.1
+}
+
+#[inline]
+fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Piano soundboard radiation: weak below ~50 Hz (the lowest fundamentals are barely
+/// radiated, the ear hears them from their partials), broad board resonances, the preset's
+/// own body colour and a gentle top roll-off. `spread` detunes the template so the left and
+/// right outputs differ like two microphones over a real board.
+fn piano_soundboard(p: &HammeredParams, spread: f32, sr: f32) -> InstrumentBody {
+    let mut peaks = [(0.0_f32, 1.0_f32, 0.0_f32); 8];
+    let template = [
+        (95.0, 1.3, 2.5),
+        (210.0, 1.6, 1.5),
+        (470.0, 1.4, -1.0),
+        (1500.0, 1.0, 1.0),
+        (3100.0, 1.2, 1.5),
+    ];
+    for (dst, &(f, q, g)) in peaks.iter_mut().zip(template.iter()) {
+        *dst = (f * spread, q, g);
+    }
+    for (dst, &(f, q, g)) in peaks[5..].iter_mut().zip(p.body_specs.iter()) {
+        *dst = (f * spread, q.min(3.0), g * 10.0);
+    }
+    let lp = 9000.0 * (p.brightness / 0.72).clamp(0.6, 1.5);
+    InstrumentBody::new(48.0, lp, &peaks, sr)
+}
+
 /// Per-engine raw output trim keeping ~90 % of presets inside the voice limiter's linear
 /// range (|x| < 0.75) even at velocity 127, so loud notes keep their dynamics and timbre
 /// instead of being flattened by saturation. Preset `gain` restores the loudness.
 fn raw_output_trim(patch: &SynthEngineKind) -> f32 {
     match patch {
-        SynthEngineKind::HammeredString(_) => 0.6,
+        SynthEngineKind::HammeredString(_) => 0.9,
         SynthEngineKind::PluckedString(_) => 1.0,
         SynthEngineKind::ModalPercussion(_) => 0.42,
         SynthEngineKind::Fm4Op(_) => 0.8,
@@ -92,12 +140,18 @@ enum EngineRuntime {
         params: HammeredParams,
         strings: Vec<PluckedStringModel>,
         detune_ratios: [f32; 3],
-        board_l: BodyResonator,
-        board_r: BodyResonator,
+        board_l: InstrumentBody,
+        board_r: InstrumentBody,
         thump_rng: Rng,
         thump_lp: OnePoleLp,
         thump_remaining: usize,
         thump_total: usize,
+        thump_gain: f32,
+        prompt_time: f32,
+        prompt_depth: f32,
+        damped: bool,
+        release_t60: f32,
+        level: f32,
         elapsed: f32,
         released: bool,
         release_timer: f32,
@@ -168,8 +222,11 @@ pub struct Voice {
     pub age: u64,
     pub sustained: bool,
     pub stealing: bool,
+    /// Feeds the sustain-pedal sympathetic string resonance (pianos).
+    pub string_resonance: bool,
     raw_trim: f32,
     steal_gain: f32,
+    steal_time: f32,
     finished: bool,
     last_level: f32,
     runtime: EngineRuntime,
@@ -289,12 +346,70 @@ impl Voice {
                     let jitter = 0.55 + 0.9 * key_rng.next_f32_unipolar();
                     *ratio = 2.0_f32.powf(sp * p.detune_cents * jitter / 1200.0);
                 }
-                // Higher notes naturally have shorter string decay in acoustic pianos
-                let pitch_rt =
-                    p.after_decay * (261.63 / base_hz.max(40.0)).powf(0.42).clamp(0.28, 2.1);
-                let bright = (p.brightness * (0.45 + 0.55 * velocity)).clamp(0.12, 0.98);
+                let kb = note as f32;
+                // 0 at A0 .. 1 at C8
+                let treble = ((kb - 21.0) / 87.0).clamp(0.0, 1.0);
+                let bassness = ((60.0 - kb) / 39.0).clamp(0.0, 1.0);
+                let bright_scale = (p.brightness / 0.72).clamp(0.5, 1.6);
+
+                // Felt hammer: harder blows (and harder voicing) keep more of the upper
+                // partials. `tilt` is the corner of the felt's ~6 dB/oct roll-off, `f20`
+                // where the short force pulse itself is 20 dB down.
+                let reg = (base_hz / 261.63).max(0.05);
+                let tilt_hz =
+                    (250.0 * 2.0_f32.powf(3.3 * (velocity - 0.63)) * reg.powf(0.5) * bright_scale)
+                        .clamp(30.0, 6000.0);
+                let f20 =
+                    (5000.0 * 2.0_f32.powf(1.4 * (velocity - 0.63)) * reg.powf(0.3) * bright_scale)
+                        .clamp(1500.0, 16000.0);
+                let pulse_secs = 0.341 / f20;
+                // Strike point ~1/8 of the speaking length in the bass/middle, nearer the
+                // agraffe (~1/14) in the treble.
+                let strike = 0.122 - 0.05 * smoothstep(((kb - 60.0) / 48.0).clamp(0.0, 1.0));
+                let fundamental_amp = velocity
+                    * 0.1
+                    * interp_log(
+                        kb,
+                        &[
+                            (21.0, 0.35),
+                            (33.0, 0.55),
+                            (45.0, 0.8),
+                            (60.0, 1.0),
+                            (84.0, 1.0),
+                            (108.0, 0.9),
+                        ],
+                    );
+
+                // String decay: long-ringing bass, short treble; T60 shrinks with f².
+                let t60_f0 = p.after_decay
+                    * 2.0
+                    * interp_log(
+                        kb,
+                        &[
+                            (21.0, 2.4),
+                            (36.0, 1.8),
+                            (48.0, 1.35),
+                            (60.0, 1.0),
+                            (72.0, 0.68),
+                            (84.0, 0.42),
+                            (96.0, 0.24),
+                            (108.0, 0.12),
+                        ],
+                    );
+                let hf_damping = 1.3e-7 / (bright_scale * bright_scale);
+                let release_t60 = p.release_damping * (1.0 + 3.0 * bassness);
+                // The top ~1.5 octaves of a grand have no dampers: they ring on after the
+                // key is released.
+                let damped = note <= 88;
+                let decay = StringDecay {
+                    t60_f0,
+                    hf_damping,
+                    release_t60,
+                    damped,
+                };
+
                 let stiff_scale = (p.stiffness / 0.32).powi(2);
-                let inharm = (piano_inharmonicity(note as f32) * stiff_scale).min(0.03);
+                let inharm = (piano_inharmonicity(kb) * stiff_scale).min(0.03);
                 let mut strings = Vec::with_capacity(count);
                 let mut disp_coeff = None;
                 for (idx, &ratio) in detune_ratios.iter().enumerate().take(count) {
@@ -304,9 +419,9 @@ impl Voice {
                         hz,
                         sr,
                         velocity,
-                        0.13 + (idx as f32) * 0.015,
-                        bright,
-                        pitch_rt,
+                        strike,
+                        p.brightness,
+                        t60_f0,
                         p.release_damping,
                         p.stiffness,
                         0.0,
@@ -315,6 +430,8 @@ impl Voice {
                         0.0,
                         seed ^ ((idx as u64 + 1) * 0x1234_5678),
                     );
+                    string.set_hammer(hz, sr, pulse_secs, tilt_hz, strike, fundamental_amp);
+                    string.set_decay(decay);
                     match disp_coeff {
                         None => disp_coeff = Some(string.set_inharmonicity(hz, sr, inharm, 3)),
                         Some(a) => string.set_dispersion(3, a),
@@ -322,16 +439,27 @@ impl Voice {
                     strings.push(string);
                 }
                 let thump_total = ((0.008 * sr).round() as usize).max(16);
+                // Prompt sound: while the unison strings still move in phase they drive the
+                // bridge hard and lose energy fast; the out-of-phase "aftersound" lingers.
+                let prompt_time =
+                    (p.prompt_decay * 3.0 * 2.0_f32.powf(-(kb - 60.0) / 24.0)).clamp(0.12, 3.0);
                 EngineRuntime::Hammered {
                     params: p,
                     strings,
                     detune_ratios,
-                    board_l: BodyResonator::new(p.body_specs, 0.72, 0.32, sr),
-                    board_r: BodyResonator::new(p.body_specs, 0.72, 0.32, sr),
+                    board_l: piano_soundboard(&p, 1.0, sr),
+                    board_r: piano_soundboard(&p, 1.07, sr),
                     thump_rng: Rng::new(seed ^ 0xBEEF),
                     thump_lp: OnePoleLp::new(),
                     thump_remaining: thump_total,
                     thump_total,
+                    thump_gain: 1.0 + 1.5 * treble,
+                    prompt_time,
+                    // ~9 dB prompt-to-aftersound step in the middle, less in the treble
+                    prompt_depth: 0.65 - 0.2 * treble,
+                    damped,
+                    release_t60,
+                    level: 1.0,
                     elapsed: 0.0,
                     released: false,
                     release_timer: 0.0,
@@ -502,8 +630,10 @@ impl Voice {
             age,
             sustained: false,
             stealing: false,
+            string_resonance: preset.has_string_resonance(),
             raw_trim: raw_output_trim(&preset.patch),
             steal_gain: 1.0,
+            steal_time: 0.005,
             finished: false,
             last_level: 1.0,
             runtime,
@@ -541,6 +671,17 @@ impl Voice {
             | EngineRuntime::Sub { adsr, .. } => {
                 adsr.release();
             }
+        }
+    }
+
+    /// The same key is struck again. A piano hammer re-strikes a string that is still
+    /// ringing, so the old vibration fades over a few tens of milliseconds under the new
+    /// note instead of being cut; other instruments get the usual click-free 5 ms steal.
+    pub fn retrigger(&mut self) {
+        let hammered = matches!(self.runtime, EngineRuntime::Hammered { .. });
+        self.force_steal();
+        if hammered {
+            self.steal_time = 0.06;
         }
     }
 
@@ -602,7 +743,7 @@ impl Voice {
         }
 
         if self.stealing {
-            self.steal_gain -= 1.0 / (0.005 * sr.max(8000.0));
+            self.steal_gain -= 1.0 / (self.steal_time * sr.max(8000.0));
             if self.steal_gain <= 0.0 {
                 self.finished = true;
                 return (0.0, 0.0);
@@ -668,16 +809,21 @@ impl Voice {
                 thump_lp,
                 thump_remaining,
                 thump_total,
+                thump_gain,
+                prompt_time,
+                prompt_depth,
+                damped,
+                release_t60,
+                level,
                 elapsed,
                 released,
                 release_timer,
             } => {
                 let dt = 1.0 / sr;
                 *elapsed += dt;
-                // Prompt + aftersound two-stage piano envelope
-                let prompt = (-*elapsed / params.prompt_decay.max(0.05)).exp();
-                let after = (-*elapsed / params.after_decay.max(0.4)).exp();
-                let two_stage = 0.58 * prompt + 0.42 * after;
+                // Two-stage piano decay: fast prompt sound settling ~9 dB down into the
+                // slowly decaying aftersound (the strings' own T60).
+                let two_stage = 1.0 - *prompt_depth * (1.0 - (-*elapsed / *prompt_time).exp());
 
                 let mut sum_l = 0.0_f32;
                 let mut sum_r = 0.0_f32;
@@ -693,8 +839,8 @@ impl Voice {
                     sum_r += y * (1.0 + pan_offset * 0.5);
                 }
                 let norm = 1.0 / (count as f32).sqrt();
-                let mut l = sum_l * norm * (0.45 + 0.55 * two_stage);
-                let mut r = sum_r * norm * (0.45 + 0.55 * two_stage);
+                let mut l = sum_l * norm * two_stage;
+                let mut r = sum_r * norm * two_stage;
 
                 // Mechanical hammer-felt thump transient
                 if *thump_remaining > 0 {
@@ -703,6 +849,7 @@ impl Voice {
                     let raw_thump = thump_rng.next_f32_bipolar() * win;
                     let thump = thump_lp.process_cutoff(raw_thump, 280.0 + vel * 600.0, sr)
                         * params.hammer_thump
+                        * *thump_gain
                         * vel
                         * 0.55;
                     l += thump;
@@ -721,9 +868,9 @@ impl Voice {
                 let out_l = l * (1.0 - kb_pan * 0.5);
                 let out_r = r * (1.0 + kb_pan * 0.5);
 
-                if *released {
+                if *released && *damped {
                     *release_timer += dt;
-                    let damp_sec = (params.release_damping * 3.8).max(0.08);
+                    let damp_sec = (*release_t60 * 3.8).max(0.08);
                     let fade = (1.0 - *release_timer / damp_sec).clamp(0.0, 1.0);
                     let env = fade * fade;
                     if fade <= 0.0 || (*release_timer > 0.05 && out_l.abs() + out_r.abs() < 1e-4) {
@@ -731,7 +878,9 @@ impl Voice {
                     }
                     (out_l * env, out_r * env)
                 } else {
-                    if *elapsed > params.after_decay * 2.5 && out_l.abs() + out_r.abs() < 1e-4 {
+                    // Peak follower (~50 ms hold): finish once the string is inaudible
+                    *level = (out_l.abs() + out_r.abs()).max(*level * (1.0 - 20.0 * dt));
+                    if *elapsed > 1.0 && *level < 3e-6 {
                         self.finished = true;
                     }
                     (out_l, out_r)

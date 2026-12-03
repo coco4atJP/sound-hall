@@ -1,4 +1,4 @@
-use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus};
+use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus, StringResonance};
 use crate::dsp::filter::{SvfFilter, SvfMode};
 use crate::dsp::math::equal_power_pan;
 use crate::midi::event::MidiEvent;
@@ -17,6 +17,9 @@ const BUS_HEADROOM: f32 = 0.45;
 const CHANNEL_SMOOTH_SEC: f32 = 0.008;
 /// Subsonic master high-pass corner (Hz): removes DC and inaudible rumble that eats headroom.
 const MASTER_HPF_HZ: f32 = 18.0;
+/// Input level into the open-string (sustain pedal) resonance bank and its return level.
+const RESONANCE_SEND: f32 = 0.0018;
+const RESONANCE_RETURN: f32 = 1.0;
 
 /// Smoothed per-channel output gains (pan law × volume × expression).
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +76,9 @@ pub struct SoundHallEngine {
     drums: Vec<DrumVoice>,
     chorus: StereoChorus,
     reverb: HallReverb,
+    resonance: StringResonance,
+    /// Whether any channel playing an acoustic piano has its sustain pedal down.
+    piano_pedal: bool,
     hpf_l: SvfFilter,
     hpf_r: SvfFilter,
     limiter: MasterLimiter,
@@ -106,6 +112,8 @@ impl SoundHallEngine {
             drums: Vec::with_capacity(32),
             chorus: StereoChorus::new(sr),
             reverb: HallReverb::new(sr),
+            resonance: StringResonance::new(sr),
+            piano_pedal: false,
             hpf_l: SvfFilter::new(),
             hpf_r: SvfFilter::new(),
             limiter: MasterLimiter::new(sr),
@@ -189,7 +197,7 @@ impl SoundHallEngine {
         // Retrigger same (channel, note): gracefully fade existing voice
         for v in &mut self.voices {
             if v.channel == ch_idx as u8 && v.note == note && !v.is_finished() {
-                v.force_steal();
+                v.retrigger();
             }
         }
 
@@ -332,6 +340,7 @@ impl SoundHallEngine {
         self.drums.clear();
         self.chorus.reset();
         self.reverb.reset();
+        self.resonance.reset();
         self.hpf_l.reset();
         self.hpf_r.reset();
         self.limiter.reset();
@@ -396,6 +405,7 @@ impl SoundHallEngine {
 
     /// Renders stereo interleaved `[L0, R0, L1, R1, ...]` samples.
     pub fn render_stereo(&mut self, out_interleaved: &mut [f32]) {
+        self.update_piano_pedal();
         for frame in out_interleaved.as_chunks_mut::<2>().0 {
             let (l, r) = self.render_frame();
             frame[0] = l;
@@ -407,12 +417,22 @@ impl SoundHallEngine {
     /// Renders stereo planar `(left, right)` buffers of matching frame count.
     pub fn render_planar(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
+        self.update_piano_pedal();
         for i in 0..frames {
             let (l, r) = self.render_frame();
             left[i] = l;
             right[i] = r;
         }
         self.prune_finished();
+    }
+
+    /// Sympathetic resonance applies to channels playing a hammered (acoustic) piano.
+    fn update_piano_pedal(&mut self) {
+        self.piano_pedal = self.channels.iter().any(|ch| {
+            ch.sustain
+                && !ch.is_drum
+                && get_bank_preset(ch.bank_msb, ch.program).has_string_resonance()
+        });
     }
 
     #[inline]
@@ -429,6 +449,8 @@ impl SoundHallEngine {
         let mut cho_in_r = 0.0_f32;
         let mut rev_in_l = 0.0_f32;
         let mut rev_in_r = 0.0_f32;
+        let mut res_in = 0.0_f32;
+        let pedal = self.piano_pedal;
 
         for voice in &mut self.voices {
             if voice.is_finished() {
@@ -447,7 +469,19 @@ impl SoundHallEngine {
             cho_in_r += sr_out * voice.chorus_send;
             rev_in_l += sl * voice.reverb_send;
             rev_in_r += sr_out * voice.reverb_send;
+            if pedal && voice.string_resonance && self.channels[c].sustain {
+                res_in += sl + sr_out;
+            }
         }
+
+        // Open strings ringing in sympathy while the sustain pedal is down
+        let (res_l, res_r) = self.resonance.process(res_in * RESONANCE_SEND, pedal);
+        let res_l = res_l * RESONANCE_RETURN;
+        let res_r = res_r * RESONANCE_RETURN;
+        dry_l += res_l;
+        dry_r += res_r;
+        rev_in_l += res_l * 0.4;
+        rev_in_r += res_r * 0.4;
 
         let drum_ch = &self.channels[9];
         let drum_level = self.mix[9].level * SQRT2;

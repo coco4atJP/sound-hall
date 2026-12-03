@@ -114,10 +114,117 @@ pub struct PluckedStringModel {
     loop_use_ap: bool,
     loop_delay: f32,
     loop_rho: f32,
+    // Piano mode: felt-hammer excitation and frequency-dependent string losses.
+    hammer: Option<Hammer>,
+    decay: Option<StringDecay>,
+    loss_a: f32,
+    loss_g: f32,
+    loss_y: f32,
+    frac_ap: Allpass1,
+    frac_n: usize,
+    frac_a: f32,
 }
 
 /// Maximum number of cascaded first-order allpass sections used for string dispersion.
 pub const MAX_DISPERSION_SECTIONS: usize = 4;
+
+/// Felt-hammer strike, pre-rendered into the bridge-force signal injected into the loop.
+///
+/// The hammer's force pulse enters the string at the strike point and reaches the bridge
+/// twice — directly and after reflecting (inverted) off the near string end — so the bridge
+/// force is `F(t) - F(t - beta*P)`: the characteristic `sin(n*pi*beta)` comb (weak 8th/16th
+/// partials for a 1/8 strike). The felt's compliance then tilts the spectrum: a soft blow
+/// rolls off at ~6 dB/octave from a low corner (round, dark), a hard blow keeps the
+/// partials up to a much higher corner (bright, percussive), and the pulse width sets the
+/// final high-frequency limit.
+#[derive(Clone, Debug)]
+struct Hammer {
+    buf: Vec<f32>,
+}
+
+/// Frequency-dependent string losses (piano strings): decay rate `1/T60` grows with the
+/// square of frequency (air friction + internal losses), so the upper partials die away much
+/// sooner than the fundamental — the main reason a struck string mellows as it rings.
+#[derive(Clone, Copy, Debug)]
+pub struct StringDecay {
+    /// T60 (s) of the fundamental while the key is held.
+    pub t60_f0: f32,
+    /// Extra decay rate per Hz²: `1/T60(f) = 1/t60_f0 + hf_damping * f²`.
+    pub hf_damping: f32,
+    /// T60 (s) once the damper falls back on the string.
+    pub release_t60: f32,
+    /// Whether the string has a damper (the top octave and a half of a piano has none).
+    pub damped: bool,
+}
+
+/// Phase delay (samples) of the one-pole loss filter `g (1 + a) / (1 + a z^-1)` at `w`.
+#[inline]
+fn onepole_phase_delay(a: f32, w: f32) -> f32 {
+    if w > 1e-4 {
+        -(a * w.sin()).atan2(1.0 + a * w.cos()) / w
+    } else {
+        -a / (1.0 + a)
+    }
+}
+
+/// Magnitude of `(1 + a) / (1 + a z^-1)` at `w` (unity at DC).
+#[inline]
+fn onepole_mag(a: f32, w: f32) -> f32 {
+    (1.0 + a) / (1.0 + 2.0 * a * w.cos() + a * a).max(1e-12).sqrt()
+}
+
+/// Fits the one-pole loss filter so one trip around the loop attenuates by `g0` at `w0`
+/// (fundamental) and by `g2` at `w2` (a high partial). Returns `(a, g)`.
+fn fit_loss_filter(g0: f32, w0: f32, g2: f32, w2: f32) -> (f32, f32) {
+    let target = (g2 / g0.max(1e-9)).clamp(1e-6, 1.0);
+    let (mut lo, mut hi) = (-0.985_f32, 0.0_f32);
+    if w2 > w0 * 1.01 {
+        for _ in 0..22 {
+            let mid = 0.5 * (lo + hi);
+            if onepole_mag(mid, w2) / onepole_mag(mid, w0) > target {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+    } else {
+        lo = 0.0;
+    }
+    let mut a = 0.5 * (lo + hi);
+    // A one-pole loss can't be flat up to w0 and steep just above it: if the fit needs a DC
+    // gain above unity (unstable), keep DC at the ceiling and accept a gentler slope.
+    const G_MAX: f32 = 0.99995;
+    if g0 / onepole_mag(a, w0) > G_MAX {
+        let target = (g0 / G_MAX).min(1.0);
+        let (mut lo, mut hi) = (a, 0.0_f32);
+        for _ in 0..22 {
+            let mid = 0.5 * (lo + hi);
+            if onepole_mag(mid, w0) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        a = hi;
+    }
+    (a, (g0 / onepole_mag(a, w0)).min(G_MAX))
+}
+
+/// First-order allpass coefficient whose phase delay at `w` equals `d` samples
+/// (Thiran interpolator tuned exactly at the fundamental; `d` in ~[0.5, 1.5]).
+fn allpass_for_delay(d: f32, w: f32) -> f32 {
+    let (mut lo, mut hi) = (-0.9_f32, 0.9_f32);
+    for _ in 0..24 {
+        let mid = 0.5 * (lo + hi);
+        // Phase delay falls as the coefficient rises
+        if allpass_phase_delay(mid, w) > d {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
 
 /// Phase delay (samples) of the first-order allpass `(a + z^-1) / (1 + a z^-1)` at `w` rad.
 #[inline]
@@ -145,6 +252,17 @@ fn fir_phase_delay(b: f32, w: f32) -> f32 {
 /// Golden-section least-squares fit of the loop's frequency-dependent delay to the target
 /// partial delays (weighted toward the perceptually dominant low partials, up to ~5 kHz).
 pub fn design_dispersion(f0: f32, sr: f32, fir_b: f32, inharm_b: f32, sections: usize) -> f32 {
+    design_dispersion_with(f0, sr, |w| fir_phase_delay(fir_b, w), inharm_b, sections)
+}
+
+/// [`design_dispersion`] for any loop loss filter, given its phase delay (samples) at `w`.
+pub fn design_dispersion_with(
+    f0: f32,
+    sr: f32,
+    loss_phase_delay: impl Fn(f32) -> f32,
+    inharm_b: f32,
+    sections: usize,
+) -> f32 {
     let sections = sections.clamp(1, MAX_DISPERSION_SECTIONS) as f32;
     let f_max = (0.4 * sr).min(5000.0);
     let norm = (1.0 + inharm_b).sqrt();
@@ -158,8 +276,7 @@ pub fn design_dispersion(f0: f32, sr: f32, fir_b: f32, inharm_b: f32, sections: 
     }
     let w = |n: f32| TAU * partial(n) / sr;
     let target = |n: f32| n * sr / partial(n);
-    let model =
-        |a: f32, n: f32| fir_phase_delay(fir_b, w(n)) + sections * allpass_phase_delay(a, w(n));
+    let model = |a: f32, n: f32| loss_phase_delay(w(n)) + sections * allpass_phase_delay(a, w(n));
     let error = |a: f32| {
         let (m1, t1) = (model(a, 1.0), target(1.0));
         let mut e = 0.0_f32;
@@ -260,11 +377,88 @@ impl PluckedStringModel {
             loop_use_ap: false,
             loop_delay: period,
             loop_rho: 0.99,
+            hammer: None,
+            decay: None,
+            loss_a: 0.0,
+            loss_g: 1.0,
+            loss_y: 0.0,
+            frac_ap: Allpass1::new(),
+            frac_n: 2,
+            frac_a: 0.0,
         }
     }
 
     pub fn release(&mut self) {
         self.released = true;
+    }
+
+    /// Replaces the pluck with a felt-hammer strike (piano). `contact_secs` is the hammer's
+    /// contact time, `sharpness` (>= 1) the peakedness of its force pulse (felt stiffening),
+    /// `strike_pos` the strike point as a fraction of the string length and `amp` the
+    /// peak bridge force.
+    pub fn set_hammer(
+        &mut self,
+        freq: f32,
+        sr: f32,
+        pulse_secs: f32,
+        tilt_hz: f32,
+        strike_pos: f32,
+        fundamental_amp: f32,
+    ) {
+        let sr = sr.max(8000.0);
+        let freq = freq.clamp(16.0, 0.42 * sr);
+        let period = sr / freq;
+        // Gaussian-like force pulse of standard deviation `sigma` (>= 1 sample: band-limited)
+        let sigma = (pulse_secs * sr).max(1.0);
+        let center = 4.0 * sigma;
+        let strike_delay = (strike_pos.clamp(0.02, 0.5) * period).max(0.5);
+        let tilt_pole = OnePoleLp::coeff_from_cutoff(tilt_hz.max(20.0), sr);
+        let tail = 6.0 / (TAU * tilt_hz.max(20.0) / sr);
+        let total = ((2.0 * center + strike_delay + tail).ceil() as usize + 2)
+            .min(self.delay.max_delay().saturating_sub(4))
+            .max(8);
+        let force = |t: f32| {
+            let x = (t - center) / sigma;
+            if x.abs() > 4.0 {
+                0.0
+            } else {
+                (-0.5 * x * x).exp()
+            }
+        };
+        let mut tilt = OnePoleLp::new();
+        let mut buf: Vec<f32> = (0..total)
+            .map(|k| {
+                let t = k as f32;
+                tilt.process_pole(force(t) - force(t - strike_delay), tilt_pole)
+            })
+            .collect();
+        // Normalise so the fundamental starts at `fundamental_amp` whatever the pulse shape
+        let w = TAU / period;
+        let (mut re, mut im) = (0.0_f32, 0.0_f32);
+        for (k, &v) in buf.iter().enumerate() {
+            let ph = w * k as f32;
+            re += v * ph.cos();
+            im += v * ph.sin();
+        }
+        let coef = 2.0 * (re * re + im * im).sqrt() / period;
+        let mut scale = fundamental_amp / coef.max(1e-9);
+        // Keep the injected bridge force inside the loop's linear range
+        let peak = buf.iter().fold(0.0_f32, |m, v| m.max(v.abs())) * scale;
+        if peak > 0.7 {
+            scale *= 0.7 / peak;
+        }
+        for v in &mut buf {
+            *v *= scale;
+        }
+        self.exc_total = buf.len();
+        self.exc_remaining = buf.len();
+        self.hammer = Some(Hammer { buf });
+    }
+
+    /// Switches the loop to frequency-dependent piano-string losses.
+    pub fn set_decay(&mut self, decay: StringDecay) {
+        self.decay = Some(decay);
+        self.cached_freq = -1.0;
     }
 
     /// Makes the string stiff like a real piano string: designs `sections` cascaded allpasses
@@ -274,8 +468,21 @@ impl PluckedStringModel {
     pub fn set_inharmonicity(&mut self, freq: f32, sr: f32, inharm_b: f32, sections: usize) -> f32 {
         let sr = sr.max(8000.0);
         let freq = freq.clamp(16.0, 0.42 * sr);
-        let b = self.loop_fir_b(sr / freq);
-        let a = design_dispersion(freq, sr, b, inharm_b.clamp(0.0, 0.05), sections);
+        let inharm_b = inharm_b.clamp(0.0, 0.05);
+        let a = if self.decay.is_some() {
+            self.update_loop(freq, sr);
+            let loss_a = self.loss_a;
+            design_dispersion_with(
+                freq,
+                sr,
+                |w| onepole_phase_delay(loss_a, w),
+                inharm_b,
+                sections,
+            )
+        } else {
+            let b = self.loop_fir_b(sr / freq);
+            design_dispersion(freq, sr, b, inharm_b, sections)
+        };
         self.set_dispersion(sections, a);
         a
     }
@@ -304,9 +511,6 @@ impl PluckedStringModel {
         let period = sr / freq;
         let w = TAU * freq / sr;
 
-        let b = self.loop_fir_b(period);
-        let d_fir = fir_phase_delay(b, w);
-
         // Dispersion allpass cascade (string stiffness)
         let use_ap = self.ap_sections > 0 && self.ap_coeff < -1e-4 && period > 10.0;
         let d_ap = if use_ap {
@@ -314,6 +518,41 @@ impl PluckedStringModel {
         } else {
             0.0
         };
+
+        if let Some(d) = self.decay {
+            // Piano string: fit a one-pole loss filter to the target decay of the
+            // fundamental and of a high partial (1/T60 grows with f²).
+            let damper_on = self.released && d.damped;
+            let (t0, hf) = if damper_on {
+                (d.release_t60.min(d.t60_f0).max(0.01), 1.6 * d.hf_damping)
+            } else {
+                (d.t60_f0.max(0.05), d.hf_damping)
+            };
+            let f2 = (freq * 3.0).max(2500.0).min(0.45 * sr);
+            let t2 = 1.0 / (1.0 / t0 + hf * f2 * f2);
+            let g0 = 0.001_f32.powf(1.0 / (t0 * freq));
+            let g2 = 0.001_f32.powf(1.0 / (t2 * freq));
+            let (a, g) = fit_loss_filter(g0, w, g2, TAU * f2 / sr);
+            self.loss_a = a;
+            self.loss_g = g;
+            self.loop_b = 0.0;
+            // Stiffness is irrelevant in the top octave (2nd partial near Nyquist)
+            let use_ap = use_ap && period > 16.0;
+            let d_ap = if use_ap { d_ap } else { 0.0 };
+            self.loop_use_ap = use_ap;
+            let total = (period - onepole_phase_delay(a, w) - d_ap).max(2.5);
+            // Lossless Thiran allpass fractional delay (a cubic interpolator would add
+            // per-pass treble loss that kills the top octave within a fraction of a second)
+            let n = (total - 0.5).floor().max(2.0);
+            self.frac_n = n as usize;
+            self.frac_a = allpass_for_delay(total - n, w);
+            self.loop_delay = total;
+            self.loop_rho = 1.0;
+            return;
+        }
+
+        let b = self.loop_fir_b(period);
+        let d_fir = fir_phase_delay(b, w);
 
         // RT60 loss per period (bass rings longer, treble decays faster); the damper
         // (note-off) shortens it to `release_damping`.
@@ -348,7 +587,10 @@ impl PluckedStringModel {
         // by attack hardness, plus a pick-point-combed noise burst for grit. Everything is
         // hardness low-passed and DC-free; pick-position notches come out naturally.
         let mut exc = 0.0_f32;
-        if self.exc_remaining > 0 {
+        if let (Some(h), true) = (&self.hammer, self.exc_remaining > 0) {
+            exc = h.buf[self.exc_total - self.exc_remaining];
+            self.exc_remaining -= 1;
+        } else if self.exc_remaining > 0 {
             let beta = self.pick_pos;
             let prog = 1.0 - (self.exc_remaining as f32 / self.exc_total as f32);
             // Start at the triangle's rising zero crossing so the onset is click-free
@@ -378,12 +620,25 @@ impl PluckedStringModel {
             self.exc_remaining -= 1;
         }
 
-        let delayed = self.delay.read_frac(self.loop_delay);
+        let delayed = if self.decay.is_some() {
+            let x = self.delay.read_int(self.frac_n);
+            self.frac_ap.process(x, self.frac_a)
+        } else {
+            self.delay.read_frac(self.loop_delay)
+        };
 
-        // 2-point FIR lowpass
-        let b = self.loop_b;
-        let lp = (1.0 - b) * delayed + b * self.prev_loop;
-        self.prev_loop = delayed;
+        let lp = if self.decay.is_some() {
+            // One-pole frequency-dependent loss (piano strings); gain included
+            let a = self.loss_a;
+            self.loss_y = flush_denormal(self.loss_g * (1.0 + a) * delayed - a * self.loss_y);
+            self.loss_y
+        } else {
+            // 2-point FIR lowpass
+            let b = self.loop_b;
+            let lp = (1.0 - b) * delayed + b * self.prev_loop;
+            self.prev_loop = delayed;
+            lp
+        };
 
         // Dispersion allpass cascade
         let mut filtered = lp;

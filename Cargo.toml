@@ -25,6 +25,7 @@ codegen-units = 1
 
 [profile.wasm-release]
 inherits = "release"
-opt-level = "z"
+# Speed over size: the modal piano runs hundreds of resonators per voice.
+opt-level = 3
 strip = true
 panic = "abort"

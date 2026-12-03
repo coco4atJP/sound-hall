@@ -1,7 +1,8 @@
-use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus, StringResonance};
+use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus};
 use crate::dsp::filter::{SvfFilter, SvfMode};
 use crate::dsp::math::equal_power_pan;
 use crate::midi::event::MidiEvent;
+use crate::piano::{Soundboard, SympatheticStrings};
 use crate::presets::{get_bank_preset, get_drum_patch};
 
 use super::channel::ChannelState;
@@ -17,9 +18,10 @@ const BUS_HEADROOM: f32 = 0.45;
 const CHANNEL_SMOOTH_SEC: f32 = 0.008;
 /// Subsonic master high-pass corner (Hz): removes DC and inaudible rumble that eats headroom.
 const MASTER_HPF_HZ: f32 = 18.0;
-/// Input level into the open-string (sustain pedal) resonance bank and its return level.
-const RESONANCE_SEND: f32 = 0.0018;
-const RESONANCE_RETURN: f32 = 1.0;
+/// Bridge motion picked up by the undamped (sympathetic) strings.
+const SYMPATHETIC_SEND: f32 = 0.0018;
+/// Output level of the shared piano soundboard.
+const BOARD_GAIN: f32 = 1.0;
 
 /// Smoothed per-channel output gains (pan law × volume × expression).
 #[derive(Clone, Copy, Debug)]
@@ -76,7 +78,14 @@ pub struct SoundHallEngine {
     drums: Vec<DrumVoice>,
     chorus: StereoChorus,
     reverb: HallReverb,
-    resonance: StringResonance,
+    /// Shared piano soundboard and the strings that ring in sympathy with it.
+    board: Soundboard,
+    sympathetic: SympatheticStrings,
+    /// Samples the soundboard keeps running after its last input (its decay time).
+    board_active: u32,
+    /// Reverb/chorus sends of the soundboard output (signal-weighted from its voices).
+    board_rev: f32,
+    board_cho: f32,
     /// Whether any channel playing an acoustic piano has its sustain pedal down.
     piano_pedal: bool,
     hpf_l: SvfFilter,
@@ -112,7 +121,11 @@ impl SoundHallEngine {
             drums: Vec::with_capacity(32),
             chorus: StereoChorus::new(sr),
             reverb: HallReverb::new(sr),
-            resonance: StringResonance::new(sr),
+            board: Soundboard::new(sr),
+            sympathetic: SympatheticStrings::new(sr),
+            board_active: 0,
+            board_rev: 0.3,
+            board_cho: 0.0,
             piano_pedal: false,
             hpf_l: SvfFilter::new(),
             hpf_r: SvfFilter::new(),
@@ -194,11 +207,22 @@ impl SoundHallEngine {
             return;
         }
 
-        // Retrigger same (channel, note): gracefully fade existing voice
+        // Same (channel, note) again: a piano hammer re-strikes its still-ringing strings;
+        // other instruments fade the old voice out under the new one.
+        let mut restruck = false;
         for v in &mut self.voices {
-            if v.channel == ch_idx as u8 && v.note == note && !v.is_finished() {
-                v.retrigger();
+            if v.channel == ch_idx as u8 && v.note == note && !v.is_finished() && !v.stealing {
+                if v.is_piano() && !restruck {
+                    v.age = age;
+                    v.restrike(velocity);
+                    restruck = true;
+                } else {
+                    v.retrigger();
+                }
             }
+        }
+        if restruck {
+            return;
         }
 
         self.ensure_voice_headroom();
@@ -340,7 +364,9 @@ impl SoundHallEngine {
         self.drums.clear();
         self.chorus.reset();
         self.reverb.reset();
-        self.resonance.reset();
+        self.board.reset();
+        self.sympathetic.reset();
+        self.board_active = 0;
         self.hpf_l.reset();
         self.hpf_r.reset();
         self.limiter.reset();
@@ -426,13 +452,35 @@ impl SoundHallEngine {
         self.prune_finished();
     }
 
-    /// Sympathetic resonance applies to channels playing a hammered (acoustic) piano.
+    /// Sustain pedal and damper state of the piano: which strings are free to ring in
+    /// sympathy, and the pedal mechanism's own noise.
     fn update_piano_pedal(&mut self) {
-        self.piano_pedal = self.channels.iter().any(|ch| {
+        let pedal = self.channels.iter().any(|ch| {
             ch.sustain
                 && !ch.is_drum
                 && get_bank_preset(ch.bank_msb, ch.program).has_string_resonance()
         });
+        if pedal != self.piano_pedal {
+            self.piano_pedal = pedal;
+            if self.board_active > 0 || pedal {
+                self.board.pedal(pedal);
+                self.board_active = self.board_active.max(self.board_tail());
+            }
+        }
+        let mut sounding = [false; 128];
+        for v in &self.voices {
+            if v.board_send > 0.0 && !v.is_finished() {
+                sounding[v.note as usize & 0x7F] = true;
+            }
+        }
+        for note in 21u8..=108 {
+            let free = (pedal || note > 88) && !sounding[note as usize];
+            self.sympathetic.set_undamped(note, free);
+        }
+    }
+
+    fn board_tail(&self) -> u32 {
+        (1.5 * self.sample_rate) as u32
     }
 
     #[inline]
@@ -449,8 +497,11 @@ impl SoundHallEngine {
         let mut cho_in_r = 0.0_f32;
         let mut rev_in_l = 0.0_f32;
         let mut rev_in_r = 0.0_f32;
-        let mut res_in = 0.0_f32;
-        let pedal = self.piano_pedal;
+        let mut board_l = 0.0_f32;
+        let mut board_r = 0.0_f32;
+        let mut board_w = 0.0_f32;
+        let mut board_rev_w = 0.0_f32;
+        let mut board_cho_w = 0.0_f32;
 
         for voice in &mut self.voices {
             if voice.is_finished() {
@@ -460,8 +511,21 @@ impl SoundHallEngine {
             let ch = &self.channels[c];
             let (vl, vr) = voice.render_sample(sr, ch.pitch_bend_ratio(), ch.mod_wheel, 1.0);
             let mix = &self.mix[c];
-            let sl = vl * mix.gain_l;
-            let sr_out = vr * mix.gain_r;
+            let mut sl = vl * mix.gain_l;
+            let mut sr_out = vr * mix.gain_r;
+
+            if voice.board_send > 0.0 {
+                // Piano strings drive the shared soundboard through the bridge
+                let send = voice.board_send;
+                board_l += sl * send;
+                board_r += sr_out * send;
+                let w = (sl.abs() + sr_out.abs()) * send;
+                board_w += w;
+                board_rev_w += w * voice.reverb_send;
+                board_cho_w += w * voice.chorus_send;
+                sl *= 1.0 - send;
+                sr_out *= 1.0 - send;
+            }
 
             dry_l += sl;
             dry_r += sr_out;
@@ -469,19 +533,29 @@ impl SoundHallEngine {
             cho_in_r += sr_out * voice.chorus_send;
             rev_in_l += sl * voice.reverb_send;
             rev_in_r += sr_out * voice.reverb_send;
-            if pedal && voice.string_resonance && self.channels[c].sustain {
-                res_in += sl + sr_out;
-            }
         }
 
-        // Open strings ringing in sympathy while the sustain pedal is down
-        let (res_l, res_r) = self.resonance.process(res_in * RESONANCE_SEND, pedal);
-        let res_l = res_l * RESONANCE_RETURN;
-        let res_r = res_r * RESONANCE_RETURN;
-        dry_l += res_l;
-        dry_r += res_r;
-        rev_in_l += res_l * 0.4;
-        rev_in_r += res_r * 0.4;
+        if board_w > 0.0 {
+            self.board_active = self.board_tail();
+            let k = 2.0 / sr;
+            self.board_rev += (board_rev_w / board_w - self.board_rev) * k;
+            self.board_cho += (board_cho_w / board_w - self.board_cho) * k;
+        }
+        if self.board_active > 0 {
+            self.board_active -= 1;
+            // Undamped strings pick up the bridge motion and ring at their own pitch
+            let (sym_l, sym_r) = self
+                .sympathetic
+                .process((board_l + board_r) * 0.5 * SYMPATHETIC_SEND);
+            let (bl, br) = self.board.process(board_l + sym_l, board_r + sym_r);
+            let (bl, br) = (bl * BOARD_GAIN, br * BOARD_GAIN);
+            dry_l += bl;
+            dry_r += br;
+            rev_in_l += bl * self.board_rev;
+            rev_in_r += br * self.board_rev;
+            cho_in_l += bl * self.board_cho;
+            cho_in_r += br * self.board_cho;
+        }
 
         let drum_ch = &self.channels[9];
         let drum_level = self.mix[9].level * SQRT2;

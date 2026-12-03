@@ -119,6 +119,9 @@ pub struct HammeredParams {
     pub hammer_thump: f32,
     pub body_specs: [(f32, f32, f32); 3],
     pub stereo_width: f32,
+    /// How much of the sound is radiated by the shared acoustic soundboard (1.0 for an
+    /// acoustic piano; an electric grand's pickups take the rest straight from the strings).
+    pub soundboard: f32,
 }
 
 /// Parameters for slip-stick bowed strings.
@@ -287,7 +290,9 @@ impl SynthEngineKind {
     pub const fn engine_name(&self) -> &'static str {
         match self {
             SynthEngineKind::PluckedString(_) => "PluckedString (Waveguide)",
-            SynthEngineKind::HammeredString(_) => "HammeredString (Unison Piano Waveguide)",
+            SynthEngineKind::HammeredString(_) => {
+                "HammeredString (Modal Piano: coupled strings, felt hammer, soundboard)"
+            }
             SynthEngineKind::BowedString(_) => "BowedString (Slip-Stick Waveguide)",
             SynthEngineKind::WindBore(_) => "WindBore (Aerodynamic/Reed Waveguide)",
             SynthEngineKind::ModalPercussion(_) => "ModalPercussion (2-Pole Modal Bank)",

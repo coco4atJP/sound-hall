@@ -5,6 +5,7 @@
 
 pub mod dsp;
 pub mod midi;
+pub mod piano;
 pub mod presets;
 pub mod score;
 pub mod synth;

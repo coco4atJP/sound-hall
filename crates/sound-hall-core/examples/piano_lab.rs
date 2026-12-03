@@ -14,7 +14,8 @@ use std::f32::consts::PI;
 use std::fs::File;
 use std::io::BufWriter;
 
-use sound_hall_core::{write_wav_i16, SoundHallEngine};
+use sound_hall_core::piano::{NoteParams, PianoNote, PianoVoicing};
+use sound_hall_core::{get_preset, write_wav_i16, SoundHallEngine, SynthEngineKind};
 
 const SR: f32 = 44100.0;
 
@@ -286,10 +287,352 @@ fn render(dir: &str, program: u8) {
     );
 }
 
+/// Dry bridge force of one key (no soundboard): hammer contact and partial levels.
+fn probe(program: u8) {
+    let SynthEngineKind::HammeredString(hp) = get_preset(program).patch else {
+        eprintln!("program {program} is not a piano");
+        return;
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    println!("note vel | modes | F_peak N | contact ms | rms dB | partials 1..10 dB re max @0-60ms | modes@1s");
+    for &note in &[21u8, 33, 45, 60, 72, 84, 96, 108] {
+        for &vel in &[30u8, 80, 125] {
+            let p = NoteParams::new(note, vel as f32 / 127.0, &voicing, SR);
+            let f0 = p.f0;
+            let b = p.inharm;
+            let mut n = PianoNote::new(p, SR);
+            let modes0 = n.mode_count();
+            let out: Vec<f32> = (0..(1.0 * SR) as usize).map(|_| n.tick(1.0)).collect();
+            let (fp, ct) = n.hammer_contact();
+            let seg = &out[..(0.06 * SR) as usize];
+            let mut parts = Vec::new();
+            for k in 1..=10u32 {
+                let kf = k as f32;
+                let f = kf * f0 * (1.0 + b * kf * kf).sqrt();
+                if f > 15000.0 {
+                    break;
+                }
+                parts.push(peak_db(seg, f, 0.01).0);
+            }
+            let mx = parts.iter().cloned().fold(-300.0, f32::max);
+            let ps: String = parts.iter().map(|p| format!("{:>5.0}", p - mx)).collect();
+            let at = |t: f32| rms_db(&out[(t * SR) as usize..((t + 0.05) * SR) as usize]);
+            println!(
+                "{note:>3} {vel:>3} | {modes0:>4} | {fp:>7.1} | {:>5.2} | {:>6.1} |{ps} | {} | {:>6.1} {:>6.1}",
+                ct * 1000.0,
+                rms_db(seg),
+                n.mode_count(),
+                at(0.45) - at(0.0),
+                at(0.9) - at(0.0),
+            );
+        }
+    }
+}
+
+/// Soundboard response: third-octave average gain and time to decay 30 dB per band.
+fn ir_report() {
+    let (l, r) = sound_hall_core::piano::soundboard::soundboard_ir(SR);
+    for f in [2096.0_f32, 2099.0, 2101.0, 2103.0, 2105.0, 2107.0, 2110.0] {
+        println!(
+            "H({f}) L {:.1} R {:.1}",
+            dft_db_raw(&l, f),
+            dft_db_raw(&r, f)
+        );
+    }
+    for f in [262.0_f32, 1046.0, 2103.0, 4186.0] {
+        let mut b = sound_hall_core::piano::Soundboard::new(SR);
+        let n = (1.5 * SR) as usize;
+        let mut ol = Vec::with_capacity(n);
+        let mut or = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = (2.0 * PI * f * i as f32 / SR).sin();
+            let (a, c) = b.process(x, x);
+            ol.push(a);
+            or.push(c);
+        }
+        let s0 = (1.0 * SR) as usize;
+        println!(
+            "sine {f}: L {:.1} R {:.1} dB",
+            rms_db(&ol[s0..]) + 3.0,
+            rms_db(&or[s0..]) + 3.0
+        );
+    }
+    println!("band Hz | L dB | R dB | target dB | T30 L ms");
+    let mut f = 31.5_f32;
+    while f < 16000.0 {
+        let mut el = 0.0;
+        let mut er = 0.0;
+        let steps = 12;
+        for k in 0..steps {
+            let ff = f * 2.0_f32.powf((k as f32 / steps as f32 - 0.5) / 3.0);
+            el += 10.0_f32.powf(dft_db_raw(&l, ff) / 10.0);
+            er += 10.0_f32.powf(dft_db_raw(&r, ff) / 10.0);
+        }
+        // Band decay: energy envelope of a 1/3-octave filtered IR via short DFT frames
+        let frame = ((4.0 / f).max(0.004) * SR) as usize;
+        let mut t30 = 0.0;
+        let e0 = dft_db_raw(&l[..frame.min(l.len())], f);
+        let mut t = 0;
+        while t + frame < l.len() {
+            if dft_db_raw(&l[t..t + frame], f) < e0 - 30.0 {
+                t30 = t as f32 / SR * 1000.0;
+                break;
+            }
+            t += frame / 2;
+        }
+        println!(
+            "{f:>7.0} | {:>5.1} | {:>5.1} | {:>5.1} | {t30:>6.0}",
+            10.0 * (el / steps as f32).log10(),
+            10.0 * (er / steps as f32).log10(),
+            20.0 * sound_hall_core::piano::soundboard::radiation_target(f).log10()
+        );
+        f *= 2.0_f32.powf(1.0 / 3.0);
+    }
+}
+
+/// Unwindowed DFT magnitude (dB) of `x` at `f`.
+fn dft_db_raw(x: &[f32], f: f32) -> f32 {
+    let (mut re, mut im) = (0.0_f64, 0.0_f64);
+    for (i, &v) in x.iter().enumerate() {
+        let ph = 2.0 * std::f64::consts::PI * f as f64 * i as f64 / SR as f64;
+        re += v as f64 * ph.cos();
+        im += v as f64 * ph.sin();
+    }
+    10.0 * ((re * re + im * im).max(1e-30) as f32).log10()
+}
+
+fn trace(note: u8, vel: u8) {
+    let preset = get_preset(0);
+    let mut v = sound_hall_core::synth::voice::Voice::new(0, note, vel, preset, SR, 1, 0.3, 0.0);
+    let mut board = sound_hall_core::piano::Soundboard::new(SR);
+    let mut bo = Vec::new();
+    let vo: Vec<f32> = (0..(1.0 * SR) as usize)
+        .map(|_| {
+            let (l, r) = v.render_sample(SR, 1.0, 0.0, 1.0);
+            let (a, b) = board.process(l, r);
+            bo.push(0.5 * (a + b));
+            l
+        })
+        .collect();
+    for k in 0..3 {
+        let a = (k as f32 * 0.2 * SR) as usize;
+        let seg = &bo[a..a + (0.05 * SR) as usize];
+        println!(
+            "board t={:.1}s rms {:>6.1} P1 {:>6.1}",
+            k as f32 * 0.2,
+            rms_db(seg),
+            peak_db(seg, hz(note), 0.01).0
+        );
+    }
+    for k in 0..5 {
+        let a = (k as f32 * 0.2 * SR) as usize;
+        let seg = &vo[a..a + (0.05 * SR) as usize];
+        println!(
+            "voice t={:.1}s rms {:>6.1} P1 {:>6.1}",
+            k as f32 * 0.2,
+            rms_db(seg),
+            peak_db(seg, hz(note), 0.01).0
+        );
+    }
+    let st = render_events(0, &[(0.0, 0, note, vel)], 1.0, true);
+    let m = mono(&st);
+    let seg = &m[(0.08 * SR) as usize..(0.18 * SR) as usize];
+    let mut line = String::new();
+    let mut f = 40.0_f32;
+    while f < 8000.0 {
+        line.push_str(&format!("{f:.0}:{:.0} ", dft_db(seg, f)));
+        f *= 2.0_f32.powf(0.5);
+    }
+    println!("spectrum 0.08-0.18s: {line}");
+    let f0 = hz(note);
+    for k in 0..10 {
+        let a = (k as f32 * 0.1 * SR) as usize;
+        let seg = &m[a..a + (0.05 * SR) as usize];
+        println!(
+            "t={:.1}s rms {:>6.1} P1 {:>6.1} P2 {:>6.1} 100Hz {:>6.1}",
+            k as f32 * 0.1,
+            rms_db(seg),
+            peak_db(seg, f0, 0.01).0,
+            peak_db(seg, 2.0 * f0, 0.02).0,
+            dft_db(seg, 100.0)
+        );
+    }
+}
+
+/// Level of the phantom-partial component relative to the whole dry note.
+fn phantom(note: u8, vel: u8) {
+    let SynthEngineKind::HammeredString(hp) = get_preset(0).patch else {
+        return;
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    let p = NoteParams::new(note, vel as f32 / 127.0, &voicing, SR);
+    println!("unit gain {:e}", p.phantom_gain);
+    let render = |g: f32| -> Vec<f32> {
+        let mut q = p.clone();
+        q.phantom_gain = g;
+        let mut n = PianoNote::new(q, SR);
+        (0..(0.5 * SR) as usize).map(|_| n.tick(1.0)).collect()
+    };
+    let base = render(0.0);
+    for g in [1e-4_f32, 1e-3, 1e-2, 1e-1] {
+        let with = render(g * p.phantom_gain);
+        let d: Vec<f32> = with.iter().zip(&base).map(|(a, b)| a - b).collect();
+        println!(
+            "K {g:e}: phantom {:.1} dB re note",
+            rms_db(&d) - rms_db(&base)
+        );
+    }
+}
+
+/// Real-time factor of the engine with a dense pedalled piano texture.
+fn bench() {
+    let mut e = SoundHallEngine::new(SR);
+    e.program_change(0, 0);
+    e.control_change(0, 64, 127);
+    let block = 256usize;
+    let mut buf = vec![0.0_f32; block * 2];
+    let secs = 10.0;
+    let blocks = (secs * SR) as usize / block;
+    let start = std::time::Instant::now();
+    let mut held = 0usize;
+    for b in 0..blocks {
+        // A new note every ~70 ms across the keyboard, keeping ~24+ voices sounding.
+        if b % 12 == 0 {
+            let note = 28 + ((held * 7) % 72) as u8;
+            e.note_on(0, note, 60 + (held % 50) as u8);
+            if held >= 6 {
+                e.note_off(0, 28 + (((held - 6) * 7) % 72) as u8);
+            }
+            held += 1;
+        }
+        e.render_stereo(&mut buf);
+    }
+    let el = start.elapsed().as_secs_f32();
+    println!(
+        "rendered {secs} s in {el:.2} s: {:.1}x real time, {} voices active",
+        secs / el,
+        e.active_voice_count()
+    );
+
+    // Fixed cost: one long bass note keeps the board and sympathetic strings running.
+    let mut e = SoundHallEngine::new(SR);
+    e.program_change(0, 0);
+    e.control_change(0, 64, 127);
+    e.note_on(0, 24, 100);
+    let start = std::time::Instant::now();
+    for _ in 0..blocks {
+        e.render_stereo(&mut buf);
+    }
+    let el = start.elapsed().as_secs_f32();
+    println!("one note + board: {:.1}x real time", secs / el);
+    let mut n = PianoNote::new(
+        NoteParams::new(
+            24,
+            0.8,
+            &PianoVoicing::from_params(match &get_preset(0).patch {
+                SynthEngineKind::HammeredString(h) => h,
+                _ => unreachable!(),
+            }),
+            SR,
+        ),
+        SR,
+    );
+    let start = std::time::Instant::now();
+    let mut acc = 0.0;
+    for _ in 0..(secs * SR) as usize {
+        acc += n.tick(1.0);
+    }
+    let el = start.elapsed().as_secs_f32();
+    println!(
+        "one dry note alone: {:.1}x real time ({acc:.1}), {} modes left",
+        secs / el,
+        n.mode_count()
+    );
+}
+
+/// Short-term loudness of every preset as in the loudness-balance test.
+fn levels() {
+    let mut all = Vec::new();
+    for prog in 0..128u8 {
+        let (lo, hi) = get_preset(prog).pitch_range;
+        let note = if (lo..=hi).contains(&60) {
+            60
+        } else {
+            ((lo as u16 + hi as u16) / 2) as u8
+        };
+        let mut e = SoundHallEngine::new(SR);
+        e.set_reverb_mix(0.0);
+        e.set_chorus_mix(0.0);
+        e.program_change(0, prog);
+        e.note_on(0, note, 100);
+        let mut buf = vec![0.0_f32; (0.6 * SR) as usize * 2];
+        e.render_stereo(&mut buf);
+        let win = 8820;
+        let mut best = 0.0_f32;
+        let mut i = 0;
+        while i + win <= buf.len() {
+            let r = (buf[i..i + win].iter().map(|x| x * x).sum::<f32>() / win as f32).sqrt();
+            best = best.max(r);
+            i += win / 4;
+        }
+        all.push((prog, 20.0 * best.max(1e-9).log10()));
+    }
+    let mut s: Vec<f32> = all.iter().map(|a| a.1).collect();
+    s.sort_by(f32::total_cmp);
+    let med = s[s.len() / 2];
+    println!("median {med:.1}");
+    for (p, l) in &all[..8] {
+        println!("prog {p}: {l:.1} ({:+.1})", l - med);
+    }
+}
+
+/// Per-partial decay of the dry strings of one key.
+fn partial_decay(note: u8, vel: u8) {
+    let SynthEngineKind::HammeredString(hp) = get_preset(0).patch else {
+        return;
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    let p = NoteParams::new(note, vel as f32 / 127.0, &voicing, SR);
+    let (f0, b) = (p.f0, p.inharm);
+    println!(
+        "f0 {f0:.2} T60 {:.1} prompt ratio {:.2}",
+        p.t60_f0, p.prompt_ratio
+    );
+    let mut n = PianoNote::new(p, SR);
+    let out: Vec<f32> = (0..(8.0 * SR) as usize).map(|_| n.tick(1.0)).collect();
+    for k in 1..=6u32 {
+        let kf = k as f32;
+        let f = kf * f0 * (1.0 + b * kf * kf).sqrt();
+        let mut line = format!("partial {k} {f:>7.1} Hz:");
+        for t in [0.05_f32, 0.5, 1.0, 2.0, 3.0, 5.0, 7.0] {
+            let a = (t * SR) as usize;
+            let seg = &out[a..a + (0.3 * SR) as usize];
+            line.push_str(&format!(" {:>6.1}", peak_db(seg, f, 0.002).0));
+        }
+        println!("{line}");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("analyze") => analyze(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
+        Some("ir") => ir_report(),
+        Some("levels") => levels(),
+        Some("bench") => bench(),
+        Some("phantom") => phantom(
+            args.get(1).and_then(|s| s.parse().ok()).unwrap_or(21),
+            args.get(2).and_then(|s| s.parse().ok()).unwrap_or(125),
+        ),
+        Some("decay") => partial_decay(
+            args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60),
+            args.get(2).and_then(|s| s.parse().ok()).unwrap_or(80),
+        ),
+        Some("trace") => trace(
+            args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60),
+            args.get(2).and_then(|s| s.parse().ok()).unwrap_or(80),
+        ),
+        Some("probe") => probe(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
         Some("render") => render(
             args.get(1).map(String::as_str).unwrap_or("."),
             args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),

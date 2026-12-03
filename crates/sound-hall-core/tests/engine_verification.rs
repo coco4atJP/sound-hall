@@ -917,3 +917,119 @@ fn verify_piano_register_decay_dampers_and_pedal_resonance() {
         "pedal resonance should be audible but subtle: {gain_db:+.1} dB"
     );
 }
+
+#[test]
+fn verify_piano_restrike_keeps_one_voice_per_key() {
+    // A repeated key strikes the strings that are still moving; it does not stack voices.
+    let sr = 44100.0_f32;
+    let mut engine = SoundHallEngine::new(sr);
+    engine.program_change(0, 0);
+    let mut buf = vec![0.0_f32; 4410 * 2];
+    for _ in 0..4 {
+        engine.note_on(0, 60, 90);
+        engine.render_stereo(&mut buf);
+    }
+    assert_eq!(
+        engine.active_voice_count(),
+        1,
+        "restrikes must reuse the voice"
+    );
+    assert!(rms(&buf) > 1e-3, "the restruck note must sound");
+    assert!(buf.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn verify_piano_two_stage_decay_and_unison_beating() {
+    // Coupled unison strings: a fast "prompt" decay followed by a slower aftersound, with
+    // a gently fluctuating envelope rather than a single exponential.
+    let buf = render_dry_note(0, 57, 90, 8.0);
+    let mono = mono_of(&buf);
+    let win = 4410;
+    let env: Vec<f32> = mono
+        .chunks(win)
+        .map(|c| 20.0 * rms(c).max(1e-9).log10())
+        .collect();
+    let slope = |a: usize, b: usize| (env[b] - env[a]) / ((b - a) as f32 * 0.1);
+    let prompt = slope(1, 10); // 0.1–1.0 s
+    let after = slope(40, 75); // 4.0–7.5 s
+    assert!(
+        prompt < after - 1.0,
+        "prompt decay {prompt:.1} dB/s should be faster than aftersound {after:.1} dB/s"
+    );
+    assert!(
+        after < -0.5,
+        "aftersound must still decay ({after:.1} dB/s)"
+    );
+}
+
+#[test]
+fn verify_piano_soundboard_response_is_smooth_and_finite() {
+    use sound_hall_core::piano::soundboard::{radiation_target, soundboard_ir};
+    let sr = 44100.0_f32;
+    let (l, r) = soundboard_ir(sr);
+    assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    // Third-octave band levels across the playing range follow the radiation target
+    // within a soundboard's typical scatter.
+    let n = l.len();
+    let mut dev = Vec::new();
+    let mut f = 125.0_f32;
+    while f < 6000.0 {
+        let mut e = 0.0_f32;
+        let mut count = 0;
+        let mut g = f * 0.891;
+        while g < f * 1.122 {
+            let w = TAU * g / sr;
+            let (mut re, mut im) = (0.0_f32, 0.0_f32);
+            for (i, &x) in l.iter().enumerate().take(n) {
+                re += x * (w * i as f32).cos();
+                im -= x * (w * i as f32).sin();
+            }
+            e += re * re + im * im;
+            count += 1;
+            g *= 1.01;
+        }
+        let level = 10.0 * (e / count as f32).log10();
+        dev.push(level - 20.0 * radiation_target(f).log10());
+        f *= 1.26;
+    }
+    let mean = dev.iter().sum::<f32>() / dev.len() as f32;
+    for d in &dev {
+        assert!(
+            (d - mean).abs() < 9.0,
+            "board band deviates {:.1} dB",
+            d - mean
+        );
+    }
+}
+
+#[test]
+fn verify_piano_bass_has_phantom_partials_at_fortissimo() {
+    use sound_hall_core::piano::{NoteParams, PianoNote, PianoVoicing};
+    use sound_hall_core::SynthEngineKind;
+    let sr = 44100.0_f32;
+    let SynthEngineKind::HammeredString(hp) = get_preset(0).patch else {
+        panic!("program 0 must be the modal piano");
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    let render = |vel: f32, phantoms: bool| -> Vec<f32> {
+        let mut p = NoteParams::new(21, vel, &voicing, sr);
+        if !phantoms {
+            p.phantom_gain = 0.0;
+        }
+        let mut n = PianoNote::new(p, sr);
+        (0..(0.5 * sr) as usize).map(|_| n.tick(1.0)).collect()
+    };
+    let level = |vel: f32| {
+        let with = render(vel, true);
+        let without = render(vel, false);
+        let d: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+        20.0 * (rms(&d) / rms(&without)).log10()
+    };
+    let ff = level(1.0);
+    let mf = level(0.6);
+    assert!((-40.0..-20.0).contains(&ff), "A0 ff phantoms at {ff:.1} dB");
+    assert!(
+        mf < ff - 6.0,
+        "phantoms must grow with force ({mf:.1} vs {ff:.1} dB)"
+    );
+}

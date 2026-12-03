@@ -964,10 +964,11 @@ fn verify_piano_two_stage_decay_and_unison_beating() {
 
 #[test]
 fn verify_piano_soundboard_response_is_smooth_and_finite() {
-    use sound_hall_core::piano::soundboard::{radiation_target, soundboard_ir};
+    use sound_hall_core::piano::soundboard::{radiation_target, soundboard_irs};
     let sr = 44100.0_f32;
-    let (l, r) = soundboard_ir(sr);
-    assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+    let irs = soundboard_irs(sr);
+    let (l, r) = &irs[1];
+    assert!(l.iter().chain(r.iter()).all(|x| x.is_finite()));
     // Third-octave band levels across the playing range follow the radiation target
     // within a soundboard's typical scatter.
     let n = l.len();

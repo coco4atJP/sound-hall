@@ -16,9 +16,6 @@
 //! * [`params`]: per-key scale data of a 2.7 m concert grand (string lengths, tensions,
 //!   inharmonicity, hammer masses and felt stiffness, measured decay times, stretch tuning).
 
-pub(crate) mod complex;
-pub mod convolver;
-pub(crate) mod fft;
 pub mod note;
 pub mod params;
 pub mod soundboard;

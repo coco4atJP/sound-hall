@@ -1,6 +1,8 @@
 use std::f32::consts::TAU;
 
+use super::convolver::StereoConvolver;
 use super::math::flush_denormal;
+use super::room::{room_ir, RoomSpec};
 use super::waveguide::DelayLine;
 
 /// Cheap quadrature sine oscillator (rotating phasor) for slow modulation.
@@ -121,191 +123,63 @@ impl StereoChorus {
     }
 }
 
-/// Schroeder allpass diffuser with configurable coefficient.
-#[derive(Clone, Debug)]
-struct Diffuser {
-    buf: Vec<f32>,
-    idx: usize,
-    g: f32,
-}
-
-impl Diffuser {
-    fn new(len: usize, g: f32) -> Self {
-        Self {
-            buf: vec![0.0; len.max(4)],
-            idx: 0,
-            g,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.buf.fill(0.0);
-        self.idx = 0;
-    }
-
-    #[inline]
-    fn process(&mut self, x: f32) -> f32 {
-        let d = self.buf[self.idx];
-        let v = x + self.g * d;
-        self.buf[self.idx] = flush_denormal(v);
-        self.idx += 1;
-        if self.idx >= self.buf.len() {
-            self.idx = 0;
-        }
-        d - self.g * v
-    }
-}
-
-/// Fixed-length circular buffer read at arbitrary integer taps (pre-delay + early reflections).
-#[derive(Clone, Debug)]
-struct TapDelay {
-    buf: Vec<f32>,
-    idx: usize,
-}
-
-impl TapDelay {
-    fn new(len: usize) -> Self {
-        Self {
-            buf: vec![0.0; len.max(8)],
-            idx: 0,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.buf.fill(0.0);
-        self.idx = 0;
-    }
-
-    #[inline]
-    fn write(&mut self, x: f32) {
-        self.buf[self.idx] = x;
-        self.idx += 1;
-        if self.idx >= self.buf.len() {
-            self.idx = 0;
-        }
-    }
-
-    /// Reads the sample written `d` samples ago (`1 <= d < len`).
-    #[inline]
-    fn tap(&self, d: usize) -> f32 {
-        let len = self.buf.len();
-        let d = d.clamp(1, len - 1);
-        let i = if self.idx >= d {
-            self.idx - d
-        } else {
-            self.idx + len - d
-        };
-        self.buf[i]
-    }
-}
-
-const FDN_N: usize = 8;
-/// Tank delay lengths (ms) at room size 1.0 — spread ~1:2.4, chosen to avoid common factors.
-const FDN_MS: [f32; FDN_N] = [31.3, 37.9, 43.1, 49.7, 56.3, 63.1, 71.9, 79.3];
-/// Output sign patterns: mutually orthogonal so left/right tails are decorrelated.
-const OUT_L: [f32; FDN_N] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
-const OUT_R: [f32; FDN_N] = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
-/// Early reflection taps (ms, gain) per side.
-const ER_L: [(f32, f32); 6] = [
-    (7.1, 0.82),
-    (11.3, -0.66),
-    (16.9, 0.58),
-    (23.7, -0.47),
-    (29.3, 0.39),
-    (37.1, -0.30),
-];
-const ER_R: [(f32, f32); 6] = [
-    (8.3, 0.80),
-    (13.1, -0.64),
-    (18.7, 0.55),
-    (25.9, -0.45),
-    (31.9, 0.37),
-    (40.3, -0.28),
-];
-
-/// Smooth, dense stereo hall reverb: 8-line feedback delay network.
+/// Concert-hall reverb by convolution with a physically computed hall response.
 ///
-/// Signal flow: pre-delay → input band-limiting (low cut removes bass/kick mud, high cut
-/// tames fizz) → allpass diffusion → early reflections + an 8×8 Householder FDN with
-/// slowly modulated delay lines (no metallic ringing) and per-line absorption filters that
-/// give an exact, frequency-dependent RT60 (highs decay faster than lows, like a real hall).
-#[derive(Clone, Debug)]
+/// The hall (see [`super::room`]) is a real-sized room with frequency-dependent wall and air
+/// absorption, image-source early reflections with surface scattering and a statistically
+/// exact diffuse tail, picked up by an angled pair of spaced cardioid microphones. The left
+/// and right send channels are two sources on the stage, so instruments keep their place in
+/// the reverberation. Long responses are applied with low-latency partitioned convolution.
 pub struct HallReverb {
     sr: f32,
-    predelay: TapDelay,
-    predelay_side: TapDelay,
-    predelay_samples: usize,
-    in_hp_l: f32,
-    in_hp_r: f32,
-    in_lp_l: f32,
-    in_lp_r: f32,
-    hp_coeff: f32,
-    lp_coeff: f32,
-    diff_l: [Diffuser; 3],
-    diff_r: [Diffuser; 3],
-    lines: Vec<DelayLine>,
-    line_len: [f32; FDN_N],
-    damp_state: [f32; FDN_N],
-    damp_gain: [f32; FDN_N],
-    damp_pole: [f32; FDN_N],
-    lfo_a: QuadLfo,
-    lfo_b: QuadLfo,
-    mod_depth: f32,
-    er_l: [(usize, f32); 6],
-    er_r: [(usize, f32); 6],
+    /// Both stage positions to both microphones, as one stereo matrix.
+    conv: StereoConvolver,
+    hp_l: [f32; 4],
+    hp_r: [f32; 4],
+    hp_b: [f32; 3],
+    hp_a: [f32; 2],
+    gain: f32,
     room_size: f32,
     damp: f32,
     wet_mix: f32,
     width: f32,
 }
 
+impl core::fmt::Debug for HallReverb {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HallReverb")
+            .field("room_size", &self.room_size)
+            .field("damp", &self.damp)
+            .field("wet_mix", &self.wet_mix)
+            .finish()
+    }
+}
+
 impl HallReverb {
-    /// Overall wet level calibration (keeps the send/return balance of the engine's mixes).
-    const OUTPUT_GAIN: f32 = 1.6;
-    const ER_LEVEL: f32 = 0.22;
+    /// Wet energy of a unit impulse on both sends at full mix: keeps the engine's
+    /// established send/return balance.
+    const TARGET_ENERGY: f32 = 2.6;
 
     pub fn new(sr: f32) -> Self {
         let sr = sr.max(8000.0);
-        let ms = sr * 0.001;
-        let max_line = ((FDN_MS[FDN_N - 1] * 1.3 + 4.0) * ms) as usize + 16;
-        let lines = (0..FDN_N).map(|_| DelayLine::new(max_line)).collect();
-        let diff = |base_ms: [f32; 3]| {
-            [
-                Diffuser::new((base_ms[0] * ms) as usize, 0.62),
-                Diffuser::new((base_ms[1] * ms) as usize, 0.58),
-                Diffuser::new((base_ms[2] * ms) as usize, 0.52),
-            ]
-        };
-        let er = |taps: &[(f32, f32); 6]| {
-            let mut out = [(1usize, 0.0f32); 6];
-            for (o, &(t, g)) in out.iter_mut().zip(taps) {
-                *o = (((t * ms) as usize).max(1), g);
-            }
-            out
-        };
+        // Send high-pass (2nd order, 80 Hz): a hall reverberates bass too, but sub-bass
+        // build-up only muddies the mix.
+        let w = TAU * 80.0 / sr;
+        let alpha = w.sin() / (2.0 * 0.7);
+        let cw = w.cos();
+        let a0 = 1.0 + alpha;
         let mut rev = Self {
             sr,
-            predelay: TapDelay::new((0.12 * sr) as usize),
-            predelay_side: TapDelay::new((0.12 * sr) as usize),
-            predelay_samples: (0.018 * sr) as usize,
-            in_hp_l: 0.0,
-            in_hp_r: 0.0,
-            in_lp_l: 0.0,
-            in_lp_r: 0.0,
-            hp_coeff: (-TAU * 170.0 / sr).exp(),
-            lp_coeff: (-TAU * 8500.0 / sr).exp(),
-            diff_l: diff([4.77, 3.59, 2.73]),
-            diff_r: diff([5.21, 3.87, 2.51]),
-            lines,
-            line_len: [0.0; FDN_N],
-            damp_state: [0.0; FDN_N],
-            damp_gain: [0.0; FDN_N],
-            damp_pole: [0.0; FDN_N],
-            lfo_a: QuadLfo::new(0.31, 0.0, sr),
-            lfo_b: QuadLfo::new(0.53, 0.25, sr),
-            mod_depth: 0.00032 * sr,
-            er_l: er(&ER_L),
-            er_r: er(&ER_R),
+            conv: StereoConvolver::new(&[0.0], &[0.0]),
+            hp_l: [0.0; 4],
+            hp_r: [0.0; 4],
+            hp_b: [
+                (1.0 + cw) / 2.0 / a0,
+                -(1.0 + cw) / a0,
+                (1.0 + cw) / 2.0 / a0,
+            ],
+            hp_a: [-2.0 * cw / a0, (1.0 - alpha) / a0],
+            gain: 1.0,
             room_size: 0.78,
             damp: 0.38,
             wet_mix: 0.30,
@@ -315,25 +189,17 @@ impl HallReverb {
         rev
     }
 
-    /// Recomputes line lengths and absorption filters from `room_size` and `damp`.
+    /// Recomputes (or fetches from the cache) the hall for `room_size` and `damp`.
     fn update_tank(&mut self) {
-        let ms = self.sr * 0.001;
-        let size_scale = 0.62 + 0.48 * self.room_size;
-        // RT60 at low frequencies: ~1.0 s (small) .. ~4.2 s (huge)
-        let rt_low = 0.55 + self.room_size * self.room_size * 3.6;
-        // High frequencies decay faster as damping increases
-        let rt_high = (rt_low * (1.0 - 0.82 * self.damp)).max(0.12);
-        for (i, &base_ms) in FDN_MS.iter().enumerate() {
-            let len = base_ms * size_scale * ms;
-            self.line_len[i] = len;
-            let g_dc = 10.0_f32.powf(-3.0 * len / (rt_low * self.sr));
-            let g_hf = 10.0_f32.powf(-3.0 * len / (rt_high * self.sr));
-            let r = (g_hf / g_dc).clamp(1e-4, 1.0);
-            // One-pole absorption filter: DC gain g_dc, Nyquist gain g_hf
-            self.damp_gain[i] = g_dc;
-            self.damp_pole[i] = (1.0 - r) / (1.0 + r);
-        }
-        self.predelay_samples = ((8.0 + 22.0 * self.room_size) * ms) as usize;
+        let spec = RoomSpec::concert_hall(self.room_size, self.damp);
+        let room = room_ir(&spec, self.sr);
+        let [l, r] = &room.ir;
+        self.conv = StereoConvolver::matrix(&l[0], &r[0], &l[1], &r[1]);
+        let energy = |a: &[f32], b: &[f32]| -> f32 {
+            a.iter().zip(b).map(|(x, y)| (x + y) * (x + y)).sum::<f32>()
+        };
+        let e = 0.5 * (energy(&l[0], &r[0]) + energy(&l[1], &r[1]));
+        self.gain = (Self::TARGET_ENERGY / e.max(1e-12)).sqrt();
     }
 
     pub fn set_mix(&mut self, mix: f32) {
@@ -367,19 +233,16 @@ impl HallReverb {
     }
 
     pub fn reset(&mut self) {
-        self.predelay.reset();
-        self.predelay_side.reset();
-        self.in_hp_l = 0.0;
-        self.in_hp_r = 0.0;
-        self.in_lp_l = 0.0;
-        self.in_lp_r = 0.0;
-        for d in self.diff_l.iter_mut().chain(self.diff_r.iter_mut()) {
-            d.reset();
-        }
-        for l in &mut self.lines {
-            l.clear();
-        }
-        self.damp_state = [0.0; FDN_N];
+        self.conv.reset();
+        self.hp_l = [0.0; 4];
+        self.hp_r = [0.0; 4];
+    }
+
+    #[inline]
+    fn highpass(b: &[f32; 3], a: &[f32; 2], s: &mut [f32; 4], x: f32) -> f32 {
+        let y = b[0] * x + b[1] * s[0] + b[2] * s[1] - a[0] * s[2] - a[1] * s[3];
+        *s = [x, s[0], flush_denormal(y), s[2]];
+        y
     }
 
     /// Processes wet send input `(left, right)` and returns wet stereo reverb output.
@@ -388,79 +251,10 @@ impl HallReverb {
         if self.wet_mix <= 1e-4 {
             return (0.0, 0.0);
         }
-
-        // Input band-limiting: one-pole low cut (~170 Hz) and high cut (~8.5 kHz)
-        let hp = self.hp_coeff;
-        let lp = self.lp_coeff;
-        self.in_hp_l = flush_denormal(left_send + hp * (self.in_hp_l - left_send));
-        self.in_hp_r = flush_denormal(right_send + hp * (self.in_hp_r - right_send));
-        let bl = left_send - self.in_hp_l;
-        let br = right_send - self.in_hp_r;
-        self.in_lp_l = flush_denormal(bl + lp * (self.in_lp_l - bl));
-        self.in_lp_r = flush_denormal(br + lp * (self.in_lp_r - br));
-
-        // Pre-delay in mid/side form
-        let mid = 0.5 * (self.in_lp_l + self.in_lp_r);
-        let side_in = 0.5 * (self.in_lp_l - self.in_lp_r);
-        self.predelay.write(mid);
-        self.predelay_side.write(side_in);
-        let pd = self.predelay.tap(self.predelay_samples);
-        let side = self.predelay_side.tap(self.predelay_samples);
-
-        // Early reflections straight from the pre-delayed input
-        let mut er_l = 0.0_f32;
-        let mut er_r = 0.0_f32;
-        for &(t, g) in &self.er_l {
-            er_l += self.predelay.tap(self.predelay_samples + t) * g;
-        }
-        for &(t, g) in &self.er_r {
-            er_r += self.predelay.tap(self.predelay_samples + t) * g;
-        }
-
-        // Diffuse into two decorrelated feeds (side component adds width to the onset)
-        let mut feed_l = pd + side * 0.5;
-        let mut feed_r = pd - side * 0.5;
-        for d in &mut self.diff_l {
-            feed_l = d.process(feed_l);
-        }
-        for d in &mut self.diff_r {
-            feed_r = d.process(feed_r);
-        }
-
-        // Read tank lines (lines 0, 3, 5, 6 are gently modulated)
-        let (sa, ca) = self.lfo_a.next();
-        let (sb, cb) = self.lfo_b.next();
-        let mods = [sa, 0.0, 0.0, cb, 0.0, ca, sb, 0.0];
-        let mut taps = [0.0_f32; FDN_N];
-        for i in 0..FDN_N {
-            let raw = if mods[i] != 0.0 {
-                self.lines[i].read_frac(self.line_len[i] + mods[i] * self.mod_depth)
-            } else {
-                self.lines[i].read_int(self.line_len[i] as usize)
-            };
-            // Absorption filter
-            let p = self.damp_pole[i];
-            let y = self.damp_gain[i] * (1.0 - p) * raw + p * self.damp_state[i];
-            self.damp_state[i] = flush_denormal(y);
-            taps[i] = y;
-        }
-
-        // Householder feedback: y_i = x_i - (2/N) * sum(x)
-        let sum: f32 = taps.iter().sum();
-        let house = sum * (2.0 / FDN_N as f32);
-        let mut out_l = 0.0_f32;
-        let mut out_r = 0.0_f32;
-        for i in 0..FDN_N {
-            let feed = if i % 2 == 0 { feed_l } else { feed_r };
-            self.lines[i].write(taps[i] - house + feed);
-            out_l += taps[i] * OUT_L[i];
-            out_r += taps[i] * OUT_R[i];
-        }
-
-        let tail_norm = 1.0 / (FDN_N as f32).sqrt();
-        let wl = (out_l * tail_norm + er_l * Self::ER_LEVEL) * Self::OUTPUT_GAIN;
-        let wr = (out_r * tail_norm + er_r * Self::ER_LEVEL) * Self::OUTPUT_GAIN;
-
+        let xl = Self::highpass(&self.hp_b, &self.hp_a, &mut self.hp_l, left_send);
+        let xr = Self::highpass(&self.hp_b, &self.hp_a, &mut self.hp_r, right_send);
+        let (wl, wr) = self.conv.process(xl, xr);
+        let (wl, wr) = (wl * self.gain, wr * self.gain);
         let wet1 = self.wet_mix * (self.width * 0.5 + 0.5);
         let wet2 = self.wet_mix * ((1.0 - self.width) * 0.5);
         (wl * wet1 + wr * wet2, wr * wet1 + wl * wet2)

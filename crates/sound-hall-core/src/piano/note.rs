@@ -12,8 +12,8 @@
 //! `ψ' = λψ + F` with complex output weights for the bridge force and for the string
 //! displacement under the hammer.
 
-use super::complex::C64;
 use super::params::NoteParams;
+use crate::dsp::complex::C64;
 use crate::dsp::filter::BiquadResonator;
 use crate::dsp::math::Rng;
 
@@ -28,6 +28,23 @@ const CULL_REL: f32 = 1.0e-4;
 const END_REL: f32 = 3.0e-5;
 const END_ABS: f32 = 2.0e-6;
 const CULL_INTERVAL: u32 = 256;
+
+/// Action-noise level per unit of hammer momentum, per register (calibrated so the noises
+/// sit roughly 30 dB under the strings in the bass and 17 dB under them in the top octave).
+fn action_noise_scale(note: f32) -> f32 {
+    super::params::interp_log(
+        note,
+        &[
+            (21.0, 800.0),
+            (48.0, 3100.0),
+            (60.0, 5500.0),
+            (72.0, 9400.0),
+            (84.0, 13200.0),
+            (96.0, 17800.0),
+            (108.0, 18000.0),
+        ],
+    )
+}
 /// Bridge force (N) to output scale.
 pub const OUTPUT_SCALE: f32 = 0.01;
 
@@ -44,6 +61,9 @@ struct Hammer {
     /// Sub-steps without force while in contact mode.
     idle: u32,
     peak_force: f32,
+    hyst: f32,
+    /// Felt compression term δ^p at the previous sub-step (for the hysteresis).
+    prev_dp: f32,
 }
 
 /// Sound of a key: strings, hammer, phantom partials and mechanical noises.
@@ -90,6 +110,10 @@ pub struct PianoNote {
     thump_lp1: f32,
     thump_lp2: f32,
     thump_k: f32,
+    knock_left: u32,
+    knock_total: u32,
+    knock_amp: f32,
+    knock_bp: BiquadResonator,
     dnoise_left: u32,
     dnoise_total: u32,
     dnoise_amp: f32,
@@ -278,6 +302,10 @@ impl PianoNote {
             thump_lp1: 0.0,
             thump_lp2: 0.0,
             thump_k: 0.0,
+            knock_left: 0,
+            knock_total: 1,
+            knock_amp: 0.0,
+            knock_bp: BiquadResonator::default(),
             dnoise_left: 0,
             dnoise_total: 1,
             dnoise_amp: 0.0,
@@ -382,6 +410,8 @@ impl PianoNote {
             in_contact: true,
             idle: 0,
             peak_force: 0.0,
+            hyst: self.p.felt_hyst,
+            prev_dp: 0.0,
         });
         self.ref_amp = 0.0;
         self.cull_count = 0;
@@ -483,8 +513,13 @@ impl PianoNote {
             if h.in_contact {
                 for _ in 0..OVERSAMPLE {
                     let delta = h.y - self.contact_displacement();
-                    let f = if delta > 0.0 {
-                        h.k * delta.powf(h.p)
+                    // Hysteretic felt (Stulov): the force follows the compression *and* its
+                    // rate, so it rises faster than it falls.
+                    let dp = if delta > 0.0 { delta.powf(h.p) } else { 0.0 };
+                    let hyst = h.hyst * (dp - h.prev_dp) / dts;
+                    h.prev_dp = dp;
+                    let f = if dp > 0.0 {
+                        (h.k * (dp + hyst)).max(0.0)
                     } else {
                         0.0
                     };
@@ -658,6 +693,7 @@ impl PianoNote {
         let scaled = total * OUTPUT_SCALE;
         if (total < self.ref_amp * END_REL || scaled < END_ABS)
             && self.thump_left == 0
+            && self.knock_left == 0
             && self.dnoise_left == 0
         {
             self.finished = true;
@@ -665,12 +701,27 @@ impl PianoNote {
     }
 
     fn start_thump(&mut self, peak_force: f32) {
-        // Key bottoming on the keybed and the hammer shank knock, radiated by the case.
-        self.thump_total = (0.014 * self.sr) as u32;
+        // The action's own sounds, scaled to the string sound they accompany: the key
+        // bottoming on the keybed (a dull wooden thud, strongest in the treble where the
+        // strings are weakest) and the hammer's impact on the strings (a short, bright knock
+        // that the soundboard radiates directly).
+        let kb = self.p.note as f32;
+        let _ = peak_force;
+        // Scaled by the hammer's momentum, which drives both the key and the impact.
+        let momentum = self.p.hammer_mass * self.p.hammer_velocity;
+        let lvl = momentum * action_noise_scale(kb) * self.p.mechanics;
+        let v = self.p.velocity;
+        let treble = ((kb - 48.0) / 48.0).clamp(0.0, 1.0);
+        self.thump_total = (0.016 * self.sr) as u32;
         self.thump_left = self.thump_total;
-        self.thump_amp = 0.04 * peak_force * self.p.mechanics;
-        let fc = 180.0 + 520.0 * self.p.velocity;
+        self.thump_amp = lvl * (0.8 + 0.4 * v);
+        let fc = 220.0 + 700.0 * v;
         self.thump_k = 1.0 - (-2.0 * core::f32::consts::PI * fc / self.sr).exp();
+        self.knock_total = (0.004 * self.sr) as u32;
+        self.knock_left = self.knock_total;
+        self.knock_amp = lvl * (0.5 + 0.35 * treble) * (0.6 + 0.6 * v);
+        let kf = (1400.0 + 2600.0 * v).min(0.4 * self.sr);
+        self.knock_bp.set_bandpass(kf, 0.8, 1.0, self.sr);
     }
 
     fn mechanical_noise(&mut self) -> f32 {
@@ -683,6 +734,13 @@ impl PianoNote {
             self.thump_lp2 += self.thump_k * (self.thump_lp1 - self.thump_lp2);
             y += self.thump_lp2 * env * self.thump_amp;
             self.thump_left -= 1;
+        }
+        if self.knock_left > 0 {
+            let ph = 1.0 - self.knock_left as f32 / self.knock_total as f32;
+            let env = (1.0 - ph) * (1.0 - ph);
+            let x = self.rng.next_f32_bipolar();
+            y += self.knock_bp.process(x) * env * self.knock_amp;
+            self.knock_left -= 1;
         }
         if self.dnoise_left > 0 {
             let ph = 1.0 - self.dnoise_left as f32 / self.dnoise_total as f32;

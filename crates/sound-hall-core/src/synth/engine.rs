@@ -1,7 +1,10 @@
+use crate::dsp::convolver::StereoConvolver;
 use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus};
 use crate::dsp::filter::{SvfFilter, SvfMode};
 use crate::dsp::math::equal_power_pan;
+use crate::dsp::radiator::{radiator_irs, BodyKind};
 use crate::midi::event::MidiEvent;
+use crate::piano::soundboard::REGIONS as BOARD_REGIONS;
 use crate::piano::{Soundboard, SympatheticStrings};
 use crate::presets::{get_bank_preset, get_drum_patch};
 
@@ -22,6 +25,53 @@ const MASTER_HPF_HZ: f32 = 18.0;
 const SYMPATHETIC_SEND: f32 = 0.0018;
 /// Output level of the shared piano soundboard.
 const BOARD_GAIN: f32 = 1.0;
+
+/// A channel's instrument body: the radiation field its strings drive (see `dsp::radiator`).
+struct ChannelBody {
+    kind: BodyKind,
+    conv: StereoConvolver,
+    /// Samples left until the body has stopped ringing.
+    active: u32,
+    tail: u32,
+    rev: f32,
+    cho: f32,
+    /// One-pole low-pass carrying the body's coherent low end (complementary in power to
+    /// the radiator, whose mode field fades in above `BODY_CROSSOVER_HZ`).
+    lp_k: f32,
+    lp_l: f32,
+    lp_r: f32,
+}
+
+/// Below this the body radiates as one breathing volume (coherent, smooth); above it the
+/// irregular, direction-dependent mode field of `dsp::radiator` takes over.
+const BODY_CROSSOVER_HZ: f32 = 350.0;
+
+impl ChannelBody {
+    fn new(kind: BodyKind, sr: f32) -> Self {
+        let spec = kind.spec();
+        let irs = radiator_irs(&spec, sr);
+        let (l, r) = &irs[0];
+        Self {
+            kind,
+            conv: StereoConvolver::new(l, r),
+            active: 0,
+            tail: l.len() as u32 + StereoConvolver::latency() as u32,
+            rev: 0.3,
+            cho: 0.0,
+            lp_k: 1.0 - (-2.0 * core::f32::consts::PI * BODY_CROSSOVER_HZ / sr).exp(),
+            lp_l: 0.0,
+            lp_r: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, xl: f32, xr: f32) -> (f32, f32) {
+        self.lp_l += self.lp_k * (xl - self.lp_l);
+        self.lp_r += self.lp_k * (xr - self.lp_r);
+        let (wl, wr) = self.conv.process(xl, xr);
+        (wl + self.lp_l, wr + self.lp_r)
+    }
+}
 
 /// Smoothed per-channel output gains (pan law × volume × expression).
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +136,11 @@ pub struct SoundHallEngine {
     /// Reverb/chorus sends of the soundboard output (signal-weighted from its voices).
     board_rev: f32,
     board_cho: f32,
+    /// Left/right shares of the board's drive (signal-weighted pan of its voices).
+    board_pan_l: f32,
+    board_pan_r: f32,
+    /// Per-channel instrument bodies (created when a bodied instrument first plays).
+    bodies: [Option<ChannelBody>; 16],
     /// Whether any channel playing an acoustic piano has its sustain pedal down.
     piano_pedal: bool,
     hpf_l: SvfFilter,
@@ -126,6 +181,9 @@ impl SoundHallEngine {
             board_active: 0,
             board_rev: 0.3,
             board_cho: 0.0,
+            board_pan_l: 0.5,
+            board_pan_r: 0.5,
+            bodies: core::array::from_fn(|_| None),
             piano_pedal: false,
             hpf_l: SvfFilter::new(),
             hpf_r: SvfFilter::new(),
@@ -239,6 +297,17 @@ impl SoundHallEngine {
             ch.reverb_send,
             ch.chorus_send,
         );
+        if let Some(kind) = voice.body {
+            let sr = self.sample_rate;
+            let body = &mut self.bodies[ch_idx];
+            if body.as_ref().is_none_or(|b| b.kind != kind) {
+                *body = Some(ChannelBody::new(kind, sr));
+            }
+            if let Some(b) = body {
+                b.rev = voice.reverb_send;
+                b.cho = voice.chorus_send;
+            }
+        }
         self.voices.push(voice);
     }
 
@@ -367,6 +436,12 @@ impl SoundHallEngine {
         self.board.reset();
         self.sympathetic.reset();
         self.board_active = 0;
+        for b in self.bodies.iter_mut().flatten() {
+            b.conv.reset();
+            b.active = 0;
+            b.lp_l = 0.0;
+            b.lp_r = 0.0;
+        }
         self.hpf_l.reset();
         self.hpf_r.reset();
         self.limiter.reset();
@@ -497,11 +572,16 @@ impl SoundHallEngine {
         let mut cho_in_r = 0.0_f32;
         let mut rev_in_l = 0.0_f32;
         let mut rev_in_r = 0.0_f32;
+        let mut board_bus = [0.0_f32; BOARD_REGIONS];
         let mut board_l = 0.0_f32;
         let mut board_r = 0.0_f32;
+        let mut board_wl = 0.0_f32;
+        let mut board_wr = 0.0_f32;
         let mut board_w = 0.0_f32;
         let mut board_rev_w = 0.0_f32;
         let mut board_cho_w = 0.0_f32;
+        let mut body_bus = [(0.0_f32, 0.0_f32); 16];
+        let mut body_hit = 0u16;
 
         for voice in &mut self.voices {
             if voice.is_finished() {
@@ -519,12 +599,34 @@ impl SoundHallEngine {
                 let send = voice.board_send;
                 board_l += sl * send;
                 board_r += sr_out * send;
+                // Cross-fade between the two nearest bridge regions.
+                let x = voice.board_pos * (BOARD_REGIONS - 1) as f32;
+                let i = (x as usize).min(BOARD_REGIONS - 2);
+                let t = x - i as f32;
+                let (w0, w1) = ((1.0 - t).sqrt(), t.sqrt());
+                // The board is driven in mono; its output is panned afterwards.
+                let m = 0.5 * (sl + sr_out) * send;
+                board_bus[i] += m * w0;
+                board_bus[i + 1] += m * w1;
+                board_wl += sl.abs() * send;
+                board_wr += sr_out.abs() * send;
                 let w = (sl.abs() + sr_out.abs()) * send;
                 board_w += w;
                 board_rev_w += w * voice.reverb_send;
                 board_cho_w += w * voice.chorus_send;
                 sl *= 1.0 - send;
                 sr_out *= 1.0 - send;
+            }
+            if voice.body_send > 0.0 {
+                // The body radiates: its low end as one coherent volume, the rest through its
+                // dense, irregular mode field, which each microphone hears differently.
+                let a = voice.body_send;
+                body_bus[c].0 += sl * a;
+                body_bus[c].1 += sr_out * a;
+                body_hit |= 1 << c;
+                // Below the crossover the two paths add back up to the original sound.
+                sl *= 1.0 - a;
+                sr_out *= 1.0 - a;
             }
 
             dry_l += sl;
@@ -540,6 +642,8 @@ impl SoundHallEngine {
             let k = 2.0 / sr;
             self.board_rev += (board_rev_w / board_w - self.board_rev) * k;
             self.board_cho += (board_cho_w / board_w - self.board_cho) * k;
+            self.board_pan_l += (board_wl / board_w - self.board_pan_l) * k;
+            self.board_pan_r += (board_wr / board_w - self.board_pan_r) * k;
         }
         if self.board_active > 0 {
             self.board_active -= 1;
@@ -547,14 +651,40 @@ impl SoundHallEngine {
             let (sym_l, sym_r) = self
                 .sympathetic
                 .process((board_l + board_r) * 0.5 * SYMPATHETIC_SEND);
-            let (bl, br) = self.board.process(board_l + sym_l, board_r + sym_r);
-            let (bl, br) = (bl * BOARD_GAIN, br * BOARD_GAIN);
+            // The sympathetic strings span the whole bridge.
+            let share = 1.0 / (BOARD_REGIONS as f32).sqrt();
+            for b in &mut board_bus {
+                *b += 0.5 * (sym_l + sym_r) * share;
+            }
+            let (bl, br) = self.board.process(&board_bus);
+            // Restore the playing channels' panning (exact for a single amplitude pan).
+            let (pl, pr) = (self.board_pan_l, self.board_pan_r);
+            let norm = 2.0 / (pl + pr).max(1e-9);
+            let (bl, br) = (bl * BOARD_GAIN * pl * norm, br * BOARD_GAIN * pr * norm);
             dry_l += bl;
             dry_r += br;
             rev_in_l += bl * self.board_rev;
             rev_in_r += br * self.board_rev;
             cho_in_l += bl * self.board_cho;
             cho_in_r += br * self.board_cho;
+        }
+
+        for (c, slot) in self.bodies.iter_mut().enumerate() {
+            let Some(body) = slot else { continue };
+            if body_hit & (1 << c) != 0 {
+                body.active = body.tail;
+            }
+            if body.active == 0 {
+                continue;
+            }
+            body.active -= 1;
+            let (bl, br) = body.process(body_bus[c].0, body_bus[c].1);
+            dry_l += bl;
+            dry_r += br;
+            rev_in_l += bl * body.rev;
+            rev_in_r += br * body.rev;
+            cho_in_l += bl * body.cho;
+            cho_in_r += br * body.cho;
         }
 
         let drum_ch = &self.channels[9];

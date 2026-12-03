@@ -5,6 +5,7 @@ use crate::dsp::filter::{FormantBank, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
 use crate::dsp::math::{flush_denormal, midi_to_hz, soft_limit, Rng};
 use crate::dsp::modal::ModalBank;
 use crate::dsp::oscillator::{PolyBlepOsc, Waveform};
+use crate::dsp::radiator::BodyKind;
 use crate::dsp::waveguide::{BowedStringModel, PluckedStringModel, WindBoreModel};
 use crate::piano::{NoteParams, PianoNote, PianoVoicing};
 
@@ -119,6 +120,37 @@ enum EngineRuntime {
     },
 }
 
+/// The radiating body of acoustic string instruments and how much of the sound goes
+/// through it. Electric instruments (pickups, no body) and non-string engines have none.
+fn body_kind(preset: &PresetMetadata) -> Option<(BodyKind, f32)> {
+    use BodyKind::*;
+    match (preset.patch, preset.bank, preset.program) {
+        (SynthEngineKind::BowedString(_), 1, _) => Some((Skin, 0.7)),
+        (SynthEngineKind::BowedString(p), _, _) => Some((Bowed(p.body_scale), 0.9)),
+        (SynthEngineKind::PluckedString(_), 0, prog) => match prog {
+            6 => Some((Board(1.0), 0.85)),
+            15 => Some((Board(0.8), 0.85)),
+            24 => Some((Guitar(1.0), 0.85)),
+            25 => Some((Guitar(1.15), 0.85)),
+            32 => Some((Guitar(1.6), 0.8)),
+            45 => Some((Bowed(0.8), 0.85)),
+            46 => Some((Board(1.3), 0.85)),
+            104..=106 => Some((Skin, 0.7)),
+            107 => Some((Board(1.0), 0.85)),
+            _ => None,
+        },
+        (SynthEngineKind::PluckedString(_), 1, prog) => match prog {
+            0 => Some((Guitar(1.0), 0.85)),
+            1 => Some((Board(1.4), 0.85)),
+            2 => Some((Skin, 0.7)),
+            3 => Some((Board(0.6), 0.85)),
+            4 => Some((Board(1.1), 0.85)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Active polyphonic voice rendering one MIDI note.
 pub struct Voice {
     pub channel: u8,
@@ -134,6 +166,12 @@ pub struct Voice {
     /// Share of the output that drives the shared piano soundboard (0 for other
     /// instruments, which go straight to the mix).
     pub board_send: f32,
+    /// Where along the bridge this key drives the soundboard (0 = bass end, 1 = treble end).
+    pub board_pos: f32,
+    /// Wooden (or skin) body that radiates this instrument, shared by the channel's voices.
+    pub body: Option<BodyKind>,
+    /// Share of the output that goes through the body's radiation field.
+    pub body_send: f32,
     raw_trim: f32,
     steal_gain: f32,
     steal_time: f32,
@@ -409,6 +447,9 @@ impl Voice {
                 SynthEngineKind::HammeredString(p) => p.soundboard.clamp(0.0, 1.0),
                 _ => 0.0,
             },
+            board_pos: ((note as f32 - 21.0) / 87.0).clamp(0.0, 1.0),
+            body: body_kind(preset).map(|b| b.0),
+            body_send: body_kind(preset).map_or(0.0, |b| b.1),
             raw_trim: raw_output_trim(&preset.patch),
             steal_gain: 1.0,
             steal_time: 0.005,

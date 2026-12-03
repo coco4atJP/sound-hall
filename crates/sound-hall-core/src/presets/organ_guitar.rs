@@ -193,7 +193,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         name_en: "Acoustic Guitar (Nylon)",
         name_ja: "アコースティックギター (ナイロン弦)",
         family: GmFamily::Guitar,
-        gain: 4.36,
+        gain: 3.8,
         default_reverb: 0.28,
         default_chorus: 0.0,
         pitch_range: (40, 88),

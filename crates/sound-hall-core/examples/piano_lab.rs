@@ -331,7 +331,8 @@ fn probe(program: u8) {
 
 /// Soundboard response: third-octave average gain and time to decay 30 dB per band.
 fn ir_report() {
-    let (l, r) = sound_hall_core::piano::soundboard::soundboard_ir(SR);
+    let irs = sound_hall_core::piano::soundboard::soundboard_irs(SR);
+    let (l, r) = (irs[1].0.clone(), irs[1].1.clone());
     for f in [2096.0_f32, 2099.0, 2101.0, 2103.0, 2105.0, 2107.0, 2110.0] {
         println!(
             "H({f}) L {:.1} R {:.1}",
@@ -346,7 +347,7 @@ fn ir_report() {
         let mut or = Vec::with_capacity(n);
         for i in 0..n {
             let x = (2.0 * PI * f * i as f32 / SR).sin();
-            let (a, c) = b.process(x, x);
+            let (a, c) = b.process(&[0.0, x, 0.0, 0.0]);
             ol.push(a);
             or.push(c);
         }
@@ -409,7 +410,7 @@ fn trace(note: u8, vel: u8) {
     let vo: Vec<f32> = (0..(1.0 * SR) as usize)
         .map(|_| {
             let (l, r) = v.render_sample(SR, 1.0, 0.0, 1.0);
-            let (a, b) = board.process(l, r);
+            let (a, b) = board.process(&[0.0, 0.5 * (l + r), 0.0, 0.0]);
             bo.push(0.5 * (a + b));
             l
         })
@@ -550,6 +551,61 @@ fn bench() {
     );
 }
 
+/// Dry partial spectrum of the first 60 ms, every partial up to 18 kHz.
+fn spectrum(note: u8, vel: u8) {
+    let SynthEngineKind::HammeredString(hp) = get_preset(0).patch else {
+        return;
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    let p = NoteParams::new(note, vel as f32 / 127.0, &voicing, SR);
+    let (f0, b) = (p.f0, p.inharm);
+    let mut n = PianoNote::new(p, SR);
+    let out: Vec<f32> = (0..(0.06 * SR) as usize).map(|_| n.tick(1.0)).collect();
+    let mut levels = Vec::new();
+    let mut k = 1u32;
+    loop {
+        let kf = k as f32;
+        let f = kf * f0 * (1.0 + b * kf * kf).sqrt();
+        if f > 18000.0 || k > 80 {
+            break;
+        }
+        levels.push((k, f, peak_db(&out, f, 0.004).0));
+        k += 1;
+    }
+    let top = levels.iter().map(|l| l.2).fold(-200.0_f32, f32::max);
+    for chunk in levels.chunks(10) {
+        let line: Vec<String> = chunk
+            .iter()
+            .map(|(k, f, l)| format!("{k}:{:.0}@{:.1}k", l - top, f / 1000.0))
+            .collect();
+        println!("{}", line.join(" "));
+    }
+}
+
+/// Level of the action noises (keybed thump, knock) relative to the string sound.
+fn knock(vel: u8) {
+    let SynthEngineKind::HammeredString(hp) = get_preset(0).patch else {
+        return;
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    for note in [21u8, 48, 60, 72, 84, 96] {
+        let p = NoteParams::new(note, vel as f32 / 127.0, &voicing, SR);
+        let render = |m: f32| -> Vec<f32> {
+            let mut q = p.clone();
+            q.mechanics = m;
+            let mut n = PianoNote::new(q, SR);
+            (0..(0.05 * SR) as usize).map(|_| n.tick(1.0)).collect()
+        };
+        let base = render(0.0);
+        let with = render(p.mechanics);
+        let d: Vec<f32> = with.iter().zip(&base).map(|(a, b)| a - b).collect();
+        println!(
+            "note {note} vel {vel}: action noise {:.1} dB re string (first 50 ms)",
+            rms_db(&d) - rms_db(&base)
+        );
+    }
+}
+
 /// Short-term loudness of every preset as in the loudness-balance test.
 fn levels() {
     let mut all = Vec::new();
@@ -619,6 +675,11 @@ fn main() {
         Some("analyze") => analyze(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
         Some("ir") => ir_report(),
         Some("levels") => levels(),
+        Some("knock") => knock(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(80)),
+        Some("spectrum") => spectrum(
+            args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60),
+            args.get(2).and_then(|s| s.parse().ok()).unwrap_or(80),
+        ),
         Some("bench") => bench(),
         Some("phantom") => phantom(
             args.get(1).and_then(|s| s.parse().ok()).unwrap_or(21),

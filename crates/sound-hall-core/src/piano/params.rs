@@ -209,6 +209,22 @@ pub fn felt(note: f32) -> (f32, f32) {
     (k, p)
 }
 
+/// Hysteresis of the hammer felt (s). Felt is a hereditary material: under fast
+/// compression it is stiffer than under slow, so the force pulse rises steeply and falls
+/// slowly. That asymmetry, not the pulse length alone, gives the attack its brilliance.
+/// Scaled with each register's contact time.
+pub fn felt_hysteresis(note: f32) -> f32 {
+    interp_log(
+        note,
+        &[
+            (21.0, 4.0e-4),
+            (60.0, 2.5e-4),
+            (84.0, 1.4e-4),
+            (108.0, 3.0e-5),
+        ],
+    )
+}
+
 /// Hammer speed (m/s) for a normalised MIDI velocity: ~0.7 m/s at pp to ~6 m/s at fff.
 pub fn hammer_velocity(velocity: f32) -> f32 {
     0.35 * (2.85 * velocity.clamp(0.0, 1.0)).exp()
@@ -283,6 +299,8 @@ pub struct NoteParams {
     pub hammer_mass: f32,
     pub felt_k: f32,
     pub felt_p: f32,
+    /// Felt hysteresis time constant (s): how strongly the force follows compression rate.
+    pub felt_hyst: f32,
     pub hammer_velocity: f32,
     pub t60_f0: f32,
     pub hf_loss: f32,
@@ -354,13 +372,14 @@ impl NoteParams {
             hammer_mass: hammer_mass(kb),
             felt_k: k * voicing.hardness.powi(3),
             felt_p: p,
+            felt_hyst: felt_hysteresis(kb),
             hammer_velocity: hammer_velocity(velocity),
             t60_f0: aftersound_t60(kb) * voicing.sustain,
             hf_loss: hf_loss(kb),
             prompt_ratio: prompt_ratio(kb) * voicing.coupling,
             horiz_in: 0.18,
             horiz_out: 0.7,
-            f_limit: (0.45 * sr).min(10_000.0),
+            f_limit: (0.45 * sr).min(16_000.0),
             damped: note <= 88,
             damper_t60: voicing.damper_t60 * (1.0 + 4.0 * bassness),
             pan: width_pos * voicing.width * 0.6,

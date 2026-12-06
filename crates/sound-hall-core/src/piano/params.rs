@@ -121,14 +121,14 @@ pub fn aftersound_t60(note: f32) -> f32 {
     interp_log(
         note,
         &[
-            (21.0, 30.0),
-            (36.0, 24.0),
-            (48.0, 18.0),
-            (60.0, 13.0),
-            (72.0, 8.0),
-            (84.0, 4.5),
-            (96.0, 2.8),
-            (108.0, 1.8),
+            (21.0, 40.0),
+            (36.0, 34.0),
+            (48.0, 28.0),
+            (60.0, 21.0),
+            (72.0, 13.0),
+            (84.0, 7.5),
+            (96.0, 4.5),
+            (108.0, 2.8),
         ],
     )
 }
@@ -139,12 +139,12 @@ pub fn hf_loss(note: f32) -> f32 {
     interp_log(
         note,
         &[
-            (21.0, 2.5e-7),
-            (36.0, 1.6e-7),
-            (48.0, 1.1e-7),
-            (60.0, 8.0e-8),
-            (84.0, 6.0e-8),
-            (108.0, 5.0e-8),
+            (21.0, 1.9e-7),
+            (36.0, 1.2e-7),
+            (48.0, 8.0e-8),
+            (60.0, 6.0e-8),
+            (84.0, 4.5e-8),
+            (108.0, 3.8e-8),
         ],
     )
 }
@@ -155,11 +155,11 @@ pub fn prompt_ratio(note: f32) -> f32 {
     interp_lin(
         note,
         &[
-            (21.0, 2.0),
-            (60.0, 1.6),
-            (84.0, 1.3),
-            (96.0, 1.0),
-            (108.0, 0.6),
+            (21.0, 0.9),
+            (60.0, 0.7),
+            (84.0, 0.55),
+            (96.0, 0.45),
+            (108.0, 0.3),
         ],
     )
 }
@@ -335,11 +335,22 @@ impl NoteParams {
             2 => [-0.5, 0.5, 0.0],
             _ => [0.0, 0.8, -0.8],
         };
+        // A tuner sets the unisons by ear until their beats are slow, and beats are heard in
+        // hertz, not cents: the residual mistuning is a roughly constant beat rate, so in
+        // cents it shrinks as the pitch rises. (Bass unisons are judged on their partials
+        // near middle C, so below it the mistuning stays constant in cents.) A constant cent
+        // spread instead makes treble unisons beat several times a second and cancel each
+        // other within half a second: the note "plinks" and dies like a plucked string.
+        // Deliberate mistuning beyond a tuner's residual (a honky-tonk voicing) is kept in
+        // cents, as an out-of-tune piano has it.
+        let hz_rule = (UNISON_REF_HZ / f0).min(1.0);
+        let residual = voicing.detune_cents.min(UNISON_RESIDUAL_CENTS);
+        let spread = residual * hz_rule + (voicing.detune_cents - residual);
         let mut detune_cents = [0.0_f32; 3];
         for (i, (d, &pat)) in detune_cents.iter_mut().zip(&pattern).enumerate() {
             let jitter = 0.5 + rng.next_f32_unipolar();
             let tiny = 0.03 * i as f32; // keep the strings distinct even at zero detune
-            *d = pat * voicing.detune_cents * jitter + tiny + 0.15 * rng.next_f32_bipolar();
+            *d = pat * spread * jitter + (0.15 * rng.next_f32_bipolar() + tiny) * hz_rule;
         }
         let horiz_cents = 0.25 + 0.5 * rng.next_f32_unipolar();
 
@@ -391,6 +402,12 @@ impl NoteParams {
         }
     }
 }
+
+/// Pitch at which a voicing's unison mistuning (in cents) applies; above it the mistuning
+/// is held at the same beat rate in hertz.
+const UNISON_REF_HZ: f32 = 262.0;
+/// Largest unison mistuning (cents at middle C) that counts as a tuner's residual.
+const UNISON_RESIDUAL_CENTS: f32 = 1.5;
 
 /// Overall scale of the phantom-partial generator, set so the phantoms sit about
 /// 30 dB below the whole note at A0 fortissimo and fall away quickly at lighter blows.

@@ -21,13 +21,15 @@ use crate::dsp::math::Rng;
 const OVERSAMPLE: usize = 4;
 /// The hammer is followed for this long after the first contact (s) to catch re-strikes.
 const HAMMER_WINDOW: f32 = 0.03;
-/// Modes this far below the note's initial level are dropped (−80 dB).
-const CULL_REL: f32 = 1.0e-4;
+/// Modes this far below the note's initial level are dropped (−72 dB).
+const CULL_REL: f32 = 2.5e-4;
 /// The note ends when its total amplitude falls below this fraction of its start (−90 dB)
 /// or below the absolute floor.
 const END_REL: f32 = 3.0e-5;
 const END_ABS: f32 = 2.0e-6;
 const CULL_INTERVAL: u32 = 256;
+/// Spread of the hammer's blow over the strings of a unison (± fraction).
+const UNISON_HIT_SPREAD: f64 = 0.25;
 
 /// Action-noise level per unit of hammer momentum, per register (calibrated so the noises
 /// sit roughly 30 dB under the strings in the bass and 17 dB under them in the top octave).
@@ -195,8 +197,24 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
     let mass = (p.mu * p.length) as f64 * 0.5; // modal mass of one string
     let beta = p.strike as f64;
     let mut rng = Rng::new(p.seed ^ 0xC0FF_EE00);
+    // The hammer never meets the two or three strings of a unison exactly equally (string
+    // levelling, felt wear): each string takes its own share of the blow. Besides being
+    // real, this keeps the mistuned strings from cancelling one another completely when
+    // they drift out of phase, so the beats breathe instead of punching holes in the tone.
+    let mut hit = [1.0_f64; 3];
+    if n_str > 1 {
+        let mut hr = Rng::new(p.seed ^ 0x004A_33E7);
+        for h in hit.iter_mut().take(n_str) {
+            *h = 1.0 + UNISON_HIT_SPREAD * hr.next_f32_bipolar() as f64;
+        }
+        let mean = hit[..n_str].iter().sum::<f64>() / n_str as f64;
+        for h in hit.iter_mut().take(n_str) {
+            *h /= mean;
+        }
+    }
     let mut modes = Vec::new();
     let t60_f0 = p.t60_f0.max(0.05) as f64;
+    let sigma_0 = 6.9078 / t60_f0;
     for n in 1..2000u32 {
         let nf = n as f64;
         let fn_ = nf * f0 * (1.0 + p.inharm as f64 * nf * nf).sqrt();
@@ -219,7 +237,11 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
         let eta = sign * 4.0 * core::f64::consts::PI * (p.mu * p.length) as f64 * f0 * f0 * nf;
 
         // Coupled unison strings: λ_i = −σ + iω(1+d_i), coupling c on all pairs.
-        let sig_c = p.prompt_ratio as f64 * nu * sigma_s / n_str as f64;
+        // The bridge drains energy through the soundboard's (resistive) admittance, once per
+        // round trip of the wave, so its loss rate is the same for every partial: it is set
+        // by the fundamental's loss, not by the string's own frequency-dependent losses
+        // (scaling it with those would kill the upper partials like a plucked gut string).
+        let sig_c = p.prompt_ratio as f64 * nu * sigma_0 / n_str as f64;
         let c = C64::new(-sig_c, sig_c * pull);
         let lambda: Vec<C64> = (0..n_str)
             .map(|i| {
@@ -229,22 +251,28 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
             .collect();
         let eig = coupled_eigen(&lambda, c);
         for (k, &mu) in eig.iter().enumerate() {
-            // Eigenvector v_i = 1/(μ − λ_i); a = (1ᵀv)² / (vᵀv) is invariant to its scale.
+            // Eigenvector v_i = 1/(μ − λ_i) (the system is complex symmetric, so it is also
+            // the left eigenvector). With hammer weights h, the mode is driven by (hᵀv) and
+            // heard at the bridge through (1ᵀv) and under the hammer through (hᵀv), each over
+            // vᵀv; the ratios do not depend on the scale of v.
             let mut one_v = C64::default();
+            let mut h_v = C64::default();
             let mut v_v = C64::default();
-            for &l in &lambda {
+            for (i, &l) in lambda.iter().enumerate() {
                 let vi = C64::new(1.0, 0.0) / (mu - l);
                 one_v = one_v + vi;
+                h_v = h_v + vi.scale(hit[i]);
                 v_v = v_v + vi * vi;
             }
-            let a = (one_v * one_v) / v_v;
+            let a_out = (one_v * h_v) / v_v;
+            let a_con = (h_v * h_v) / v_v;
             let nn = n_str as f64;
             modes.push(ModeDesign {
                 id: n * 4 + k as u32,
                 sigma: -mu.re,
                 omega: mu.im,
-                wc: a.scale(phi * in_gain / (nn * nn)),
-                wo: a.scale(eta * in_gain / nn),
+                wc: a_con.scale(phi * in_gain / (nn * nn)),
+                wo: a_out.scale(eta * in_gain / nn),
             });
         }
         // Horizontal polarisation: weakly excited, weakly coupled, slow.
@@ -426,6 +454,20 @@ impl PianoNote {
 
     pub fn params(&self) -> &NoteParams {
         &self.p
+    }
+
+    /// Diagnostics: (frequency Hz, decay rate 1/s, |output weight|, |state|) of every mode.
+    pub fn modes(&self) -> Vec<(f32, f32, f32, f32)> {
+        (0..self.z_re.len())
+            .map(|i| {
+                (
+                    self.omega[i] / (2.0 * core::f32::consts::PI),
+                    self.sigma[i] + self.damp_sigma[i],
+                    self.wo_re[i].hypot(self.wo_im[i]),
+                    self.z_re[i].hypot(self.z_im[i]),
+                )
+            })
+            .collect()
     }
 
     pub fn mode_count(&self) -> usize {

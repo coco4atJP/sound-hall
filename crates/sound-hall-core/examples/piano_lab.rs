@@ -655,8 +655,20 @@ fn partial_decay(note: u8, vel: u8) {
         p.t60_f0, p.prompt_ratio
     );
     let mut n = PianoNote::new(p, SR);
-    let out: Vec<f32> = (0..(8.0 * SR) as usize).map(|_| n.tick(1.0)).collect();
-    for k in 1..=6u32 {
+    let mut out: Vec<f32> = (0..(0.04 * SR) as usize).map(|_| n.tick(1.0)).collect();
+    let mut ms = n.modes();
+    ms.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    for m in ms.iter().take(12) {
+        println!(
+            "  mode {:>8.2} Hz  sigma {:>6.3}/s  (T60 {:>5.1}s)  out {:.3e}",
+            m.0,
+            m.1,
+            6.9078 / m.1,
+            m.2 * m.3
+        );
+    }
+    out.extend((0..(7.96 * SR) as usize).map(|_| n.tick(1.0)));
+    for k in 1..=8u32 {
         let kf = k as f32;
         let f = kf * f0 * (1.0 + b * kf * kf).sqrt();
         let mut line = format!("partial {k} {f:>7.1} Hz:");

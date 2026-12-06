@@ -1,54 +1,27 @@
 use std::f32::consts::PI;
 
 use crate::dsp::envelope::{Adsr, AdsrParams, Lfo};
-use crate::dsp::filter::{BodyResonator, FormantBank, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
+use crate::dsp::filter::{FormantBank, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
 use crate::dsp::math::{flush_denormal, midi_to_hz, soft_limit, Rng};
 use crate::dsp::modal::ModalBank;
 use crate::dsp::oscillator::{PolyBlepOsc, Waveform};
+use crate::dsp::radiator::BodyKind;
 use crate::dsp::waveguide::{BowedStringModel, PluckedStringModel, WindBoreModel};
+use crate::piano::{NoteParams, PianoNote, PianoVoicing};
 
 use super::patch::{
-    BowedParams, FmAlgorithm, FmParams, HammeredParams, ModalParams, OrganParams, PluckedParams,
-    PresetMetadata, SubParams, SynthEngineKind, WindParams,
+    BowedParams, FmAlgorithm, FmParams, ModalParams, OrganParams, PluckedParams, PresetMetadata,
+    SubParams, SynthEngineKind, WindParams,
 };
 
 const DRAWBAR_RATIOS: [f32; 9] = [0.5, 1.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
-
-/// Inharmonicity coefficient `B` of a grand piano string at MIDI `note`.
-///
-/// Follows the measured U-shaped curve of concert grands: lowest around the bass/tenor
-/// break (~1e-4), ~2.5e-4 at middle C, rising steeply into the treble (~1e-2 at the top),
-/// with the stiff wound strings of the lowest octave slightly higher again.
-fn piano_inharmonicity(note: f32) -> f32 {
-    const LOG10_B: [(f32, f32); 9] = [
-        (21.0, -3.50),
-        (33.0, -3.85),
-        (45.0, -3.95),
-        (60.0, -3.60),
-        (72.0, -3.25),
-        (80.0, -3.00),
-        (90.0, -2.50),
-        (100.0, -2.00),
-        (108.0, -1.75),
-    ];
-    let n = note.clamp(LOG10_B[0].0, LOG10_B[LOG10_B.len() - 1].0);
-    let mut lg = LOG10_B[0].1;
-    for w in LOG10_B.windows(2) {
-        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
-        if n >= x0 && n <= x1 {
-            lg = y0 + (y1 - y0) * (n - x0) / (x1 - x0);
-            break;
-        }
-    }
-    10.0_f32.powf(lg)
-}
 
 /// Per-engine raw output trim keeping ~90 % of presets inside the voice limiter's linear
 /// range (|x| < 0.75) even at velocity 127, so loud notes keep their dynamics and timbre
 /// instead of being flattened by saturation. Preset `gain` restores the loudness.
 fn raw_output_trim(patch: &SynthEngineKind) -> f32 {
     match patch {
-        SynthEngineKind::HammeredString(_) => 0.6,
+        SynthEngineKind::HammeredString(_) => 1.0,
         SynthEngineKind::PluckedString(_) => 1.0,
         SynthEngineKind::ModalPercussion(_) => 0.42,
         SynthEngineKind::Fm4Op(_) => 0.8,
@@ -67,7 +40,8 @@ pub(crate) const VELOCITY_REF: f32 = 100.0 / 127.0;
 /// bowed/blown, ~9 dB organ) instead of the flat 4–6 dB the sustained models give alone.
 fn velocity_exponent(patch: &SynthEngineKind) -> f32 {
     match patch {
-        SynthEngineKind::HammeredString(_) => 0.37,
+        // The piano model is physical: hammer speed sets loudness and tone.
+        SynthEngineKind::HammeredString(_) => 0.0,
         SynthEngineKind::PluckedString(_) => 0.38,
         SynthEngineKind::ModalPercussion(_) => 0.58,
         SynthEngineKind::Fm4Op(_) => 0.22,
@@ -89,18 +63,8 @@ enum EngineRuntime {
         release_timer: f32,
     },
     Hammered {
-        params: HammeredParams,
-        strings: Vec<PluckedStringModel>,
-        detune_ratios: [f32; 3],
-        board_l: BodyResonator,
-        board_r: BodyResonator,
-        thump_rng: Rng,
-        thump_lp: OnePoleLp,
-        thump_remaining: usize,
-        thump_total: usize,
-        elapsed: f32,
-        released: bool,
-        release_timer: f32,
+        note: Box<PianoNote>,
+        pan: f32,
     },
     Bowed {
         params: BowedParams,
@@ -156,6 +120,37 @@ enum EngineRuntime {
     },
 }
 
+/// The radiating body of acoustic string instruments and how much of the sound goes
+/// through it. Electric instruments (pickups, no body) and non-string engines have none.
+fn body_kind(preset: &PresetMetadata) -> Option<(BodyKind, f32)> {
+    use BodyKind::*;
+    match (preset.patch, preset.bank, preset.program) {
+        (SynthEngineKind::BowedString(_), 1, _) => Some((Skin, 0.7)),
+        (SynthEngineKind::BowedString(p), _, _) => Some((Bowed(p.body_scale), 0.9)),
+        (SynthEngineKind::PluckedString(_), 0, prog) => match prog {
+            6 => Some((Board(1.0), 0.85)),
+            15 => Some((Board(0.8), 0.85)),
+            24 => Some((Guitar(1.0), 0.85)),
+            25 => Some((Guitar(1.15), 0.85)),
+            32 => Some((Guitar(1.6), 0.8)),
+            45 => Some((Bowed(0.8), 0.85)),
+            46 => Some((Board(1.3), 0.85)),
+            104..=106 => Some((Skin, 0.7)),
+            107 => Some((Board(1.0), 0.85)),
+            _ => None,
+        },
+        (SynthEngineKind::PluckedString(_), 1, prog) => match prog {
+            0 => Some((Guitar(1.0), 0.85)),
+            1 => Some((Board(1.4), 0.85)),
+            2 => Some((Skin, 0.7)),
+            3 => Some((Board(0.6), 0.85)),
+            4 => Some((Board(1.1), 0.85)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Active polyphonic voice rendering one MIDI note.
 pub struct Voice {
     pub channel: u8,
@@ -168,8 +163,18 @@ pub struct Voice {
     pub age: u64,
     pub sustained: bool,
     pub stealing: bool,
+    /// Share of the output that drives the shared piano soundboard (0 for other
+    /// instruments, which go straight to the mix).
+    pub board_send: f32,
+    /// Where along the bridge this key drives the soundboard (0 = bass end, 1 = treble end).
+    pub board_pos: f32,
+    /// Wooden (or skin) body that radiates this instrument, shared by the channel's voices.
+    pub body: Option<BodyKind>,
+    /// Share of the output that goes through the body's radiation field.
+    pub body_send: f32,
     raw_trim: f32,
     steal_gain: f32,
+    steal_time: f32,
     finished: bool,
     last_level: f32,
     runtime: EngineRuntime,
@@ -192,303 +197,239 @@ impl Voice {
         let seed =
             age.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((note as u64) << 8) ^ (channel as u64);
 
-        let runtime = match preset.patch {
-            SynthEngineKind::PluckedString(p) => {
-                let effective_hz = if p.harmonic_bell {
-                    base_hz * 2.0
-                } else {
-                    base_hz
-                };
-                let rt60 = if p.palm_mute {
-                    p.rt60.min(0.22)
-                } else {
-                    p.rt60
-                };
-                let primary = PluckedStringModel::new(
-                    effective_hz,
-                    sr,
-                    velocity,
-                    p.pick_pos,
-                    p.brightness,
-                    rt60,
-                    p.release_damping,
-                    p.stiffness,
-                    p.buzz,
-                    p.body_specs,
-                    p.body_dry,
-                    p.body_wet,
-                    seed,
-                );
-                let secondary = if p.octave_double {
-                    Some(PluckedStringModel::new(
-                        effective_hz * 2.0,
-                        sr,
-                        velocity * 0.85,
-                        p.pick_pos * 1.1,
-                        (p.brightness + 0.08).min(0.98),
-                        rt60 * 0.85,
-                        p.release_damping,
-                        p.stiffness,
-                        0.0,
-                        p.body_specs,
-                        p.body_dry,
-                        p.body_wet,
-                        seed ^ 0x5555_AAAA,
-                    ))
-                } else if p.harmonic_bell {
-                    // Add gentle fundamental anchor under harmonic bell chime
-                    Some(PluckedStringModel::new(
-                        base_hz,
-                        sr,
-                        velocity * 0.55,
-                        0.5,
-                        p.brightness * 0.6,
-                        rt60 * 0.7,
-                        p.release_damping,
-                        p.stiffness,
-                        0.0,
-                        p.body_specs,
-                        p.body_dry,
-                        p.body_wet,
-                        seed ^ 0x3333_7777,
-                    ))
-                } else {
-                    None
-                };
-                EngineRuntime::Plucked {
-                    params: p,
-                    primary,
-                    secondary,
-                    cab_lp: SvfFilter::new(),
-                    env_hold_level: 1.0,
-                    released: false,
-                    release_timer: 0.0,
-                }
-            }
-            SynthEngineKind::HammeredString(p) => {
-                // Real grands: single wound strings in the low bass, pairs in the upper
-                // bass, triple unisons from the tenor up.
-                let register_count = if note < 33 {
-                    1
-                } else if note < 48 {
-                    2
-                } else {
-                    3
-                };
-                let count = (p.unison_count.clamp(1, 3) as usize).min(register_count);
-                // Unisons are never tuned perfectly. Per-key deterministic mistuning: the
-                // same key always beats the same way, like a real (slightly imperfect) tuning.
-                let mut key_rng = Rng::new(0x51A0_C0DE ^ (note as u64).wrapping_mul(0x9E37_79B9));
-                let spread: [f32; 3] = match count {
-                    1 => [0.0, 0.0, 0.0],
-                    2 => [-0.5, 0.5, 0.0],
-                    _ => [0.0, 1.0, -1.0],
-                };
-                let mut detune_ratios = [1.0_f32; 3];
-                for (ratio, &sp) in detune_ratios.iter_mut().zip(&spread) {
-                    let jitter = 0.55 + 0.9 * key_rng.next_f32_unipolar();
-                    *ratio = 2.0_f32.powf(sp * p.detune_cents * jitter / 1200.0);
-                }
-                // Higher notes naturally have shorter string decay in acoustic pianos
-                let pitch_rt =
-                    p.after_decay * (261.63 / base_hz.max(40.0)).powf(0.42).clamp(0.28, 2.1);
-                let bright = (p.brightness * (0.45 + 0.55 * velocity)).clamp(0.12, 0.98);
-                let stiff_scale = (p.stiffness / 0.32).powi(2);
-                let inharm = (piano_inharmonicity(note as f32) * stiff_scale).min(0.03);
-                let mut strings = Vec::with_capacity(count);
-                let mut disp_coeff = None;
-                for (idx, &ratio) in detune_ratios.iter().enumerate().take(count) {
-                    let hz = base_hz * ratio;
-                    // Strings are dry: the shared soundboard below radiates their sum
-                    let mut string = PluckedStringModel::new(
-                        hz,
+        let runtime =
+            match preset.patch {
+                SynthEngineKind::PluckedString(p) => {
+                    let effective_hz = if p.harmonic_bell {
+                        base_hz * 2.0
+                    } else {
+                        base_hz
+                    };
+                    let rt60 = if p.palm_mute {
+                        p.rt60.min(0.22)
+                    } else {
+                        p.rt60
+                    };
+                    let primary = PluckedStringModel::new(
+                        effective_hz,
                         sr,
                         velocity,
-                        0.13 + (idx as f32) * 0.015,
-                        bright,
-                        pitch_rt,
+                        p.pick_pos,
+                        p.brightness,
+                        rt60,
                         p.release_damping,
                         p.stiffness,
-                        0.0,
+                        p.buzz,
                         p.body_specs,
-                        1.0,
-                        0.0,
-                        seed ^ ((idx as u64 + 1) * 0x1234_5678),
+                        p.body_dry,
+                        p.body_wet,
+                        seed,
                     );
-                    match disp_coeff {
-                        None => disp_coeff = Some(string.set_inharmonicity(hz, sr, inharm, 3)),
-                        Some(a) => string.set_dispersion(3, a),
+                    let secondary = if p.octave_double {
+                        Some(PluckedStringModel::new(
+                            effective_hz * 2.0,
+                            sr,
+                            velocity * 0.85,
+                            p.pick_pos * 1.1,
+                            (p.brightness + 0.08).min(0.98),
+                            rt60 * 0.85,
+                            p.release_damping,
+                            p.stiffness,
+                            0.0,
+                            p.body_specs,
+                            p.body_dry,
+                            p.body_wet,
+                            seed ^ 0x5555_AAAA,
+                        ))
+                    } else if p.harmonic_bell {
+                        // Add gentle fundamental anchor under harmonic bell chime
+                        Some(PluckedStringModel::new(
+                            base_hz,
+                            sr,
+                            velocity * 0.55,
+                            0.5,
+                            p.brightness * 0.6,
+                            rt60 * 0.7,
+                            p.release_damping,
+                            p.stiffness,
+                            0.0,
+                            p.body_specs,
+                            p.body_dry,
+                            p.body_wet,
+                            seed ^ 0x3333_7777,
+                        ))
+                    } else {
+                        None
+                    };
+                    EngineRuntime::Plucked {
+                        params: p,
+                        primary,
+                        secondary,
+                        cab_lp: SvfFilter::new(),
+                        env_hold_level: 1.0,
+                        released: false,
+                        release_timer: 0.0,
                     }
-                    strings.push(string);
                 }
-                let thump_total = ((0.008 * sr).round() as usize).max(16);
-                EngineRuntime::Hammered {
-                    params: p,
-                    strings,
-                    detune_ratios,
-                    board_l: BodyResonator::new(p.body_specs, 0.72, 0.32, sr),
-                    board_r: BodyResonator::new(p.body_specs, 0.72, 0.32, sr),
-                    thump_rng: Rng::new(seed ^ 0xBEEF),
-                    thump_lp: OnePoleLp::new(),
-                    thump_remaining: thump_total,
-                    thump_total,
-                    elapsed: 0.0,
-                    released: false,
-                    release_timer: 0.0,
+                SynthEngineKind::HammeredString(p) => {
+                    let voicing = PianoVoicing::from_params(&p);
+                    let params = NoteParams::new(note, velocity, &voicing, sr);
+                    let pan = params.pan;
+                    EngineRuntime::Hammered {
+                        note: Box::new(PianoNote::new(params, sr)),
+                        pan,
+                    }
                 }
-            }
-            SynthEngineKind::BowedString(p) => {
-                let mut adsr = Adsr::new(p.adsr);
-                adsr.trigger();
-                EngineRuntime::Bowed {
-                    params: p,
-                    model: Box::new(BowedStringModel::new(
-                        sr,
-                        p.bow_pressure,
-                        p.brightness,
-                        p.rosin_noise,
-                        p.ensemble_detune,
-                        p.body_scale,
-                        p.vibrato_rate,
-                        seed,
-                    )),
-                    adsr,
-                    trem_lfo: PolyBlepOsc::new(seed ^ 0x9999),
+                SynthEngineKind::BowedString(p) => {
+                    let mut adsr = Adsr::new(p.adsr);
+                    adsr.trigger();
+                    EngineRuntime::Bowed {
+                        params: p,
+                        model: Box::new(BowedStringModel::new(
+                            sr,
+                            p.bow_pressure,
+                            p.brightness,
+                            p.rosin_noise,
+                            p.ensemble_detune,
+                            p.body_scale,
+                            p.vibrato_rate,
+                            seed,
+                        )),
+                        adsr,
+                        trem_lfo: PolyBlepOsc::new(seed ^ 0x9999),
+                    }
                 }
-            }
-            SynthEngineKind::WindBore(p) => {
-                let mut adsr = Adsr::new(p.adsr);
-                adsr.trigger();
-                let drone = if p.drone_fifth {
-                    Some(Box::new(WindBoreModel::new(
-                        p.wind_type,
-                        sr,
-                        false,
-                        p.breath_noise * 0.3,
-                        p.brightness * 0.75,
-                        0.0,
-                        0.02,
-                        p.formant,
-                        p.formant_mix,
-                        p.voicing,
-                        seed ^ 0xD00D,
-                    )))
-                } else {
-                    None
-                };
-                EngineRuntime::Wind {
-                    params: p,
-                    model: Box::new(WindBoreModel::new(
-                        p.wind_type,
-                        sr,
-                        p.cylindrical_odd,
-                        p.breath_noise,
-                        p.brightness,
-                        p.scoop_cents,
-                        p.scoop_time,
-                        p.formant,
-                        p.formant_mix,
-                        p.voicing,
-                        seed,
-                    )),
-                    drone,
-                    adsr,
-                    vib_lfo: Lfo::new(p.vibrato_rate, 0.14, 0.22),
+                SynthEngineKind::WindBore(p) => {
+                    let mut adsr = Adsr::new(p.adsr);
+                    adsr.trigger();
+                    let drone = if p.drone_fifth {
+                        Some(Box::new(WindBoreModel::new(
+                            p.wind_type,
+                            sr,
+                            false,
+                            p.breath_noise * 0.3,
+                            p.brightness * 0.75,
+                            0.0,
+                            0.02,
+                            p.formant,
+                            p.formant_mix,
+                            p.voicing,
+                            seed ^ 0xD00D,
+                        )))
+                    } else {
+                        None
+                    };
+                    EngineRuntime::Wind {
+                        params: p,
+                        model: Box::new(WindBoreModel::new(
+                            p.wind_type,
+                            sr,
+                            p.cylindrical_odd,
+                            p.breath_noise,
+                            p.brightness,
+                            p.scoop_cents,
+                            p.scoop_time,
+                            p.formant,
+                            p.formant_mix,
+                            p.voicing,
+                            seed,
+                        )),
+                        drone,
+                        adsr,
+                        vib_lfo: Lfo::new(p.vibrato_rate, 0.14, 0.22),
+                    }
                 }
-            }
-            SynthEngineKind::ModalPercussion(p) => {
-                let mut adsr =
-                    Adsr::new(AdsrParams::new(0.0005, 0.01, 1.0, p.release_time.max(0.04)));
-                adsr.trigger();
-                EngineRuntime::Modal {
-                    params: p,
-                    bank: ModalBank::new(
-                        p.modes,
-                        base_hz,
-                        sr,
-                        velocity,
-                        p.mallet_hardness,
-                        p.noise_amt,
-                        p.tremolo_hz,
-                        p.tremolo_depth,
-                        seed,
-                    ),
-                    adsr,
-                    elapsed: 0.0,
-                    re_struck: false,
+                SynthEngineKind::ModalPercussion(p) => {
+                    let mut adsr =
+                        Adsr::new(AdsrParams::new(0.0005, 0.01, 1.0, p.release_time.max(0.04)));
+                    adsr.trigger();
+                    EngineRuntime::Modal {
+                        params: p,
+                        bank: ModalBank::new(
+                            p.modes,
+                            base_hz,
+                            sr,
+                            velocity,
+                            p.mallet_hardness,
+                            p.noise_amt,
+                            p.tremolo_hz,
+                            p.tremolo_depth,
+                            seed,
+                        ),
+                        adsr,
+                        elapsed: 0.0,
+                        re_struck: false,
+                    }
                 }
-            }
-            SynthEngineKind::Fm4Op(p) => {
-                let mut adsr = Adsr::new(p.adsr);
-                adsr.trigger();
-                EngineRuntime::Fm {
-                    params: p,
-                    oscs: [
-                        PolyBlepOsc::new(seed),
-                        PolyBlepOsc::new(seed ^ 11),
-                        PolyBlepOsc::new(seed ^ 22),
-                        PolyBlepOsc::new(seed ^ 33),
-                    ],
-                    op_envs: [1.0; 4],
-                    op3_prev: 0.0,
-                    adsr,
-                    vib_lfo: Lfo::new(p.vibrato_rate, 0.15, 0.2),
+                SynthEngineKind::Fm4Op(p) => {
+                    let mut adsr = Adsr::new(p.adsr);
+                    adsr.trigger();
+                    EngineRuntime::Fm {
+                        params: p,
+                        oscs: [
+                            PolyBlepOsc::new(seed),
+                            PolyBlepOsc::new(seed ^ 11),
+                            PolyBlepOsc::new(seed ^ 22),
+                            PolyBlepOsc::new(seed ^ 33),
+                        ],
+                        op_envs: [1.0; 4],
+                        op3_prev: 0.0,
+                        adsr,
+                        vib_lfo: Lfo::new(p.vibrato_rate, 0.15, 0.2),
+                    }
                 }
-            }
-            SynthEngineKind::AdditiveOrgan(p) => {
-                let mut adsr = Adsr::new(p.adsr);
-                adsr.trigger();
-                let mut rng = Rng::new(seed);
-                let mut oscs = core::array::from_fn(|i| {
-                    let phase = rng.next_f32_unipolar() * 0.03; // Slight random phase avoids spike
-                    PolyBlepOsc::new(seed ^ (i as u64 + 7)).with_phase(phase)
-                });
-                let _ = &mut oscs;
-                let click_remaining = ((0.003 * sr).round() as usize).max(8);
-                EngineRuntime::Organ {
-                    params: p,
-                    oscs,
-                    perc_osc: PolyBlepOsc::new(seed ^ 0x4444),
-                    perc_env: if p.percussion_level > 0.0 { 1.0 } else { 0.0 },
-                    click_rng: Rng::new(seed ^ 0x7777),
-                    click_lp: OnePoleLp::new(),
-                    click_remaining,
-                    rotary_lfo: PolyBlepOsc::new(seed ^ 0x8888),
-                    adsr,
+                SynthEngineKind::AdditiveOrgan(p) => {
+                    let mut adsr = Adsr::new(p.adsr);
+                    adsr.trigger();
+                    let mut rng = Rng::new(seed);
+                    let mut oscs = core::array::from_fn(|i| {
+                        let phase = rng.next_f32_unipolar() * 0.03; // Slight random phase avoids spike
+                        PolyBlepOsc::new(seed ^ (i as u64 + 7)).with_phase(phase)
+                    });
+                    let _ = &mut oscs;
+                    let click_remaining = ((0.003 * sr).round() as usize).max(8);
+                    EngineRuntime::Organ {
+                        params: p,
+                        oscs,
+                        perc_osc: PolyBlepOsc::new(seed ^ 0x4444),
+                        perc_env: if p.percussion_level > 0.0 { 1.0 } else { 0.0 },
+                        click_rng: Rng::new(seed ^ 0x7777),
+                        click_lp: OnePoleLp::new(),
+                        click_remaining,
+                        rotary_lfo: PolyBlepOsc::new(seed ^ 0x8888),
+                        adsr,
+                    }
                 }
-            }
-            SynthEngineKind::FormantSubtractive(p) => {
-                let mut adsr = Adsr::new(p.adsr);
-                adsr.trigger();
-                let count = p.unison_voices.clamp(1, 5) as usize;
-                let mut rng = Rng::new(seed);
-                let unison_oscs = (0..count)
-                    .map(|i| {
-                        PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 19)).with_phase(if i == 0 {
-                            0.0
-                        } else {
-                            rng.next_f32_unipolar()
-                        })
-                    })
-                    .collect();
-                let formants = p
-                    .formant
-                    .map(|fp| (FormantBank::new(fp, sr), FormantBank::new(fp, sr)));
-                EngineRuntime::Sub {
-                    params: p,
-                    unison_oscs,
-                    osc2: PolyBlepOsc::new(seed ^ 0xCAFE),
-                    sub_osc: PolyBlepOsc::new(seed ^ 0xBABE),
-                    noise_rng: Rng::new(seed ^ 0xDEAD),
-                    filter: StereoSvf::new(),
-                    formants,
-                    lfo: PolyBlepOsc::new(seed ^ 0xFACE),
-                    adsr,
-                    filter_env: 1.0,
-                    pitch_env: 1.0,
+                SynthEngineKind::FormantSubtractive(p) => {
+                    let mut adsr = Adsr::new(p.adsr);
+                    adsr.trigger();
+                    let count = p.unison_voices.clamp(1, 5) as usize;
+                    let mut rng = Rng::new(seed);
+                    let unison_oscs =
+                        (0..count)
+                            .map(|i| {
+                                PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 19))
+                                    .with_phase(if i == 0 { 0.0 } else { rng.next_f32_unipolar() })
+                            })
+                            .collect();
+                    let formants = p
+                        .formant
+                        .map(|fp| (FormantBank::new(fp, sr), FormantBank::new(fp, sr)));
+                    EngineRuntime::Sub {
+                        params: p,
+                        unison_oscs,
+                        osc2: PolyBlepOsc::new(seed ^ 0xCAFE),
+                        sub_osc: PolyBlepOsc::new(seed ^ 0xBABE),
+                        noise_rng: Rng::new(seed ^ 0xDEAD),
+                        filter: StereoSvf::new(),
+                        formants,
+                        lfo: PolyBlepOsc::new(seed ^ 0xFACE),
+                        adsr,
+                        filter_env: 1.0,
+                        pitch_env: 1.0,
+                    }
                 }
-            }
-        };
+            };
 
         let vel_gain = (velocity / VELOCITY_REF).powf(velocity_exponent(&preset.patch));
         Self {
@@ -502,8 +443,16 @@ impl Voice {
             age,
             sustained: false,
             stealing: false,
+            board_send: match preset.patch {
+                SynthEngineKind::HammeredString(p) => p.soundboard.clamp(0.0, 1.0),
+                _ => 0.0,
+            },
+            board_pos: ((note as f32 - 21.0) / 87.0).clamp(0.0, 1.0),
+            body: body_kind(preset).map(|b| b.0),
+            body_send: body_kind(preset).map_or(0.0, |b| b.1),
             raw_trim: raw_output_trim(&preset.patch),
             steal_gain: 1.0,
+            steal_time: 0.005,
             finished: false,
             last_level: 1.0,
             runtime,
@@ -525,14 +474,7 @@ impl Voice {
                     sec.release();
                 }
             }
-            EngineRuntime::Hammered {
-                strings, released, ..
-            } => {
-                *released = true;
-                for s in strings {
-                    s.release();
-                }
-            }
+            EngineRuntime::Hammered { note, .. } => note.release(),
             EngineRuntime::Bowed { adsr, .. }
             | EngineRuntime::Wind { adsr, .. }
             | EngineRuntime::Modal { adsr, .. }
@@ -542,6 +484,28 @@ impl Voice {
                 adsr.release();
             }
         }
+    }
+
+    /// Whether this voice is a piano key (which is re-struck rather than replaced).
+    pub fn is_piano(&self) -> bool {
+        matches!(self.runtime, EngineRuntime::Hammered { .. })
+    }
+
+    /// The same piano key is struck again while its strings still ring: the hammer hits the
+    /// moving strings and the dampers lift again.
+    pub fn restrike(&mut self, velocity_u8: u8) {
+        if let EngineRuntime::Hammered { note, .. } = &mut self.runtime {
+            let velocity = (velocity_u8.max(1) as f32 / 127.0).clamp(0.02, 1.0);
+            note.restrike(velocity);
+            self.velocity = velocity;
+            self.sustained = false;
+            self.finished = false;
+        }
+    }
+
+    /// The same key is struck again on a non-piano voice: click-free 5 ms steal.
+    pub fn retrigger(&mut self) {
+        self.force_steal();
     }
 
     pub fn force_steal(&mut self) {
@@ -571,9 +535,8 @@ impl Voice {
             return true;
         }
         match &self.runtime {
-            EngineRuntime::Plucked { released, .. } | EngineRuntime::Hammered { released, .. } => {
-                *released
-            }
+            EngineRuntime::Plucked { released, .. } => *released,
+            EngineRuntime::Hammered { note, .. } => note.is_released(),
             EngineRuntime::Bowed { adsr, .. }
             | EngineRuntime::Wind { adsr, .. }
             | EngineRuntime::Modal { adsr, .. }
@@ -602,7 +565,7 @@ impl Voice {
         }
 
         if self.stealing {
-            self.steal_gain -= 1.0 / (0.005 * sr.max(8000.0));
+            self.steal_gain -= 1.0 / (self.steal_time * sr.max(8000.0));
             if self.steal_gain <= 0.0 {
                 self.finished = true;
                 return (0.0, 0.0);
@@ -658,84 +621,12 @@ impl Voice {
                 }
                 (s, s)
             }
-            EngineRuntime::Hammered {
-                params,
-                strings,
-                detune_ratios,
-                board_l,
-                board_r,
-                thump_rng,
-                thump_lp,
-                thump_remaining,
-                thump_total,
-                elapsed,
-                released,
-                release_timer,
-            } => {
-                let dt = 1.0 / sr;
-                *elapsed += dt;
-                // Prompt + aftersound two-stage piano envelope
-                let prompt = (-*elapsed / params.prompt_decay.max(0.05)).exp();
-                let after = (-*elapsed / params.after_decay.max(0.4)).exp();
-                let two_stage = 0.58 * prompt + 0.42 * after;
-
-                let mut sum_l = 0.0_f32;
-                let mut sum_r = 0.0_f32;
-                let count = strings.len();
-                for (idx, s_model) in strings.iter_mut().enumerate() {
-                    let y = s_model.next_sample(freq * detune_ratios[idx], sr);
-                    let pan_offset = if count > 1 {
-                        (idx as f32 / (count - 1) as f32 - 0.5) * params.stereo_width
-                    } else {
-                        0.0
-                    };
-                    sum_l += y * (1.0 - pan_offset * 0.5);
-                    sum_r += y * (1.0 + pan_offset * 0.5);
+            EngineRuntime::Hammered { note, pan } => {
+                let y = note.tick(pitch_bend_ratio);
+                if note.is_finished() {
+                    self.finished = true;
                 }
-                let norm = 1.0 / (count as f32).sqrt();
-                let mut l = sum_l * norm * (0.45 + 0.55 * two_stage);
-                let mut r = sum_r * norm * (0.45 + 0.55 * two_stage);
-
-                // Mechanical hammer-felt thump transient
-                if *thump_remaining > 0 {
-                    let p = 1.0 - (*thump_remaining as f32 / *thump_total as f32);
-                    let win = (PI * p).sin();
-                    let raw_thump = thump_rng.next_f32_bipolar() * win;
-                    let thump = thump_lp.process_cutoff(raw_thump, 280.0 + vel * 600.0, sr)
-                        * params.hammer_thump
-                        * vel
-                        * 0.55;
-                    l += thump;
-                    r += thump;
-                    *thump_remaining -= 1;
-                }
-
-                // Strings and hammer knock radiate through the shared soundboard
-                let l = board_l.process(l);
-                let r = board_r.process(r);
-
-                // Subtle stereo piano soundboard key-position spread (bass left, treble right)
-                let kb_pan = ((self.note as f32 - 60.0) / 48.0).clamp(-0.6, 0.6)
-                    * params.stereo_width
-                    * 0.45;
-                let out_l = l * (1.0 - kb_pan * 0.5);
-                let out_r = r * (1.0 + kb_pan * 0.5);
-
-                if *released {
-                    *release_timer += dt;
-                    let damp_sec = (params.release_damping * 3.8).max(0.08);
-                    let fade = (1.0 - *release_timer / damp_sec).clamp(0.0, 1.0);
-                    let env = fade * fade;
-                    if fade <= 0.0 || (*release_timer > 0.05 && out_l.abs() + out_r.abs() < 1e-4) {
-                        self.finished = true;
-                    }
-                    (out_l * env, out_r * env)
-                } else {
-                    if *elapsed > params.after_decay * 2.5 && out_l.abs() + out_r.abs() < 1e-4 {
-                        self.finished = true;
-                    }
-                    (out_l, out_r)
-                }
+                (y * (1.0 - *pan), y * (1.0 + *pan))
             }
             EngineRuntime::Bowed {
                 params,

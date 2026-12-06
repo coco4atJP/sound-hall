@@ -858,3 +858,223 @@ fn verify_wagakki_bank_select_and_voices() {
         assert!(audio.iter().all(|s| s.is_finite()) && rms(&audio) > 0.01);
     }
 }
+
+#[test]
+fn verify_piano_register_decay_dampers_and_pedal_resonance() {
+    let sr = 44100.0_f32;
+    let level = |buf: &[f32], from: f32, to: f32| {
+        rms(&buf[(from * sr) as usize * 2..(to * sr) as usize * 2]).max(1e-12)
+    };
+    // Treble strings must keep ringing: C6 still within 30 dB after one second, and the
+    // top of the keyboard is audible for well over half a second.
+    for &(note, max_drop_db) in &[(84u8, 30.0_f32), (96, 40.0), (108, 55.0)] {
+        let buf = render_dry_note(0, note, 90, 1.2);
+        let drop = 20.0 * (level(&buf, 0.0, 0.05) / level(&buf, 1.0, 1.1)).log10();
+        assert!(
+            drop < max_drop_db,
+            "piano note {note} dies too fast: {drop:.1} dB after 1 s"
+        );
+    }
+
+    // Releasing a damped key stops the string; the undamped top strings ring on.
+    let released_ratio = |note: u8| {
+        let mut engine = SoundHallEngine::new(sr);
+        engine.set_reverb_mix(0.0);
+        engine.set_chorus_mix(0.0);
+        engine.note_on(0, note, 90);
+        let mut held = vec![0.0_f32; (0.3 * sr) as usize * 2];
+        engine.render_stereo(&mut held);
+        engine.note_off(0, note);
+        let mut after = vec![0.0_f32; (0.6 * sr) as usize * 2];
+        engine.render_stereo(&mut after);
+        rms(&after[(0.5 * sr) as usize * 2..]) / rms(&held[(0.2 * sr) as usize * 2..]).max(1e-9)
+    };
+    assert!(released_ratio(60) < 0.01, "damper must stop middle C");
+    assert!(
+        released_ratio(96) > 0.05,
+        "top strings have no dampers and must keep ringing after release"
+    );
+
+    // Sustain pedal: open strings resonate in sympathy and add energy to the decay.
+    let tail = |pedal: bool| {
+        let mut engine = SoundHallEngine::new(sr);
+        engine.set_reverb_mix(0.0);
+        engine.set_chorus_mix(0.0);
+        if pedal {
+            engine.control_change(0, 64, 127);
+        }
+        for n in [48u8, 60, 64, 67] {
+            engine.note_on(0, n, 90);
+        }
+        let mut buf = vec![0.0_f32; (2.0 * sr) as usize * 2];
+        engine.render_stereo(&mut buf);
+        assert!(buf.iter().all(|s| s.is_finite()));
+        level(&buf, 1.5, 2.0)
+    };
+    let gain_db = 20.0 * (tail(true) / tail(false)).log10();
+    assert!(
+        (0.2..6.0).contains(&gain_db),
+        "pedal resonance should be audible but subtle: {gain_db:+.1} dB"
+    );
+}
+
+#[test]
+fn verify_piano_restrike_keeps_one_voice_per_key() {
+    // A repeated key strikes the strings that are still moving; it does not stack voices.
+    let sr = 44100.0_f32;
+    let mut engine = SoundHallEngine::new(sr);
+    engine.program_change(0, 0);
+    let mut buf = vec![0.0_f32; 4410 * 2];
+    for _ in 0..4 {
+        engine.note_on(0, 60, 90);
+        engine.render_stereo(&mut buf);
+    }
+    assert_eq!(
+        engine.active_voice_count(),
+        1,
+        "restrikes must reuse the voice"
+    );
+    assert!(rms(&buf) > 1e-3, "the restruck note must sound");
+    assert!(buf.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn verify_piano_two_stage_decay_and_unison_beating() {
+    // Coupled unison strings: a fast "prompt" decay followed by a slower aftersound, with
+    // a gently fluctuating envelope rather than a single exponential.
+    let buf = render_dry_note(0, 57, 90, 8.0);
+    let mono = mono_of(&buf);
+    let win = 4410;
+    let env: Vec<f32> = mono
+        .chunks(win)
+        .map(|c| 20.0 * rms(c).max(1e-9).log10())
+        .collect();
+    let slope = |a: usize, b: usize| (env[b] - env[a]) / ((b - a) as f32 * 0.1);
+    let prompt = slope(1, 10); // 0.1–1.0 s
+    let after = slope(40, 75); // 4.0–7.5 s
+    assert!(
+        prompt < after - 1.0,
+        "prompt decay {prompt:.1} dB/s should be faster than aftersound {after:.1} dB/s"
+    );
+    assert!(
+        after < -0.5,
+        "aftersound must still decay ({after:.1} dB/s)"
+    );
+}
+
+#[test]
+fn verify_piano_decay_follows_a_real_grand_not_a_plucked_string() {
+    // Measured on the Salamander Grand Piano recordings (50 ms windows, level re the loudest
+    // of the first four): from the middle up the prompt sound falls about 20 dB in the first
+    // second, then the aftersound keeps the note ringing for many seconds. Two seconds after
+    // the strike a real grand is still only 21–35 dB down, a plucked string long gone.
+    let curve = |program: u8, note: u8| {
+        let buf = render_dry_note(program, note, 80, 6.0);
+        let mono = mono_of(&buf);
+        let win = 2205;
+        let env: Vec<f32> = mono
+            .chunks(win)
+            .map(|c| 20.0 * rms(c).max(1e-9).log10())
+            .collect();
+        let top = env[..4].iter().cloned().fold(-300.0, f32::max);
+        move |t: f32| env[(t / 0.05) as usize] - top
+    };
+    // (key, level at 2 s on the recordings minus 8 dB of tolerance)
+    for &(note, floor_2s) in &[
+        (36u8, -29.0_f32),
+        (48, -32.0),
+        (60, -34.0),
+        (72, -31.0),
+        (84, -43.0),
+    ] {
+        let at = curve(0, note)(2.0);
+        assert!(
+            at > floor_2s,
+            "piano note {note}: {at:.1} dB at 2 s, below {floor_2s} dB"
+        );
+    }
+    // The prompt sound really is prompt (recordings: −23 dB at C4, −22 dB at C5 after 1 s).
+    for &note in &[60u8, 72] {
+        let at = curve(0, note)(1.0);
+        assert!(
+            at < -12.0,
+            "piano note {note}: only {at:.1} dB down after 1 s"
+        );
+    }
+    // Middle C on the piano still rings when the same note on the nylon guitar is gone.
+    let (p, g) = (curve(0, 60)(2.0), curve(24, 60)(2.0));
+    assert!(p > g + 20.0, "piano {p:.1} dB vs guitar {g:.1} dB at 2 s");
+}
+
+#[test]
+fn verify_piano_soundboard_response_is_smooth_and_finite() {
+    use sound_hall_core::piano::soundboard::{radiation_target, soundboard_irs};
+    let sr = 44100.0_f32;
+    let irs = soundboard_irs(sr);
+    let (l, r) = &irs[1];
+    assert!(l.iter().chain(r.iter()).all(|x| x.is_finite()));
+    // Third-octave band levels across the playing range follow the radiation target
+    // within a soundboard's typical scatter.
+    let n = l.len();
+    let mut dev = Vec::new();
+    let mut f = 125.0_f32;
+    while f < 6000.0 {
+        let mut e = 0.0_f32;
+        let mut count = 0;
+        let mut g = f * 0.891;
+        while g < f * 1.122 {
+            let w = TAU * g / sr;
+            let (mut re, mut im) = (0.0_f32, 0.0_f32);
+            for (i, &x) in l.iter().enumerate().take(n) {
+                re += x * (w * i as f32).cos();
+                im -= x * (w * i as f32).sin();
+            }
+            e += re * re + im * im;
+            count += 1;
+            g *= 1.01;
+        }
+        let level = 10.0 * (e / count as f32).log10();
+        dev.push(level - 20.0 * radiation_target(f).log10());
+        f *= 1.26;
+    }
+    let mean = dev.iter().sum::<f32>() / dev.len() as f32;
+    for d in &dev {
+        assert!(
+            (d - mean).abs() < 9.0,
+            "board band deviates {:.1} dB",
+            d - mean
+        );
+    }
+}
+
+#[test]
+fn verify_piano_bass_has_phantom_partials_at_fortissimo() {
+    use sound_hall_core::piano::{NoteParams, PianoNote, PianoVoicing};
+    use sound_hall_core::SynthEngineKind;
+    let sr = 44100.0_f32;
+    let SynthEngineKind::HammeredString(hp) = get_preset(0).patch else {
+        panic!("program 0 must be the modal piano");
+    };
+    let voicing = PianoVoicing::from_params(&hp);
+    let render = |vel: f32, phantoms: bool| -> Vec<f32> {
+        let mut p = NoteParams::new(21, vel, &voicing, sr);
+        if !phantoms {
+            p.phantom_gain = 0.0;
+        }
+        let mut n = PianoNote::new(p, sr);
+        (0..(0.5 * sr) as usize).map(|_| n.tick(1.0)).collect()
+    };
+    let level = |vel: f32| {
+        let with = render(vel, true);
+        let without = render(vel, false);
+        let d: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+        20.0 * (rms(&d) / rms(&without)).log10()
+    };
+    let ff = level(1.0);
+    let mf = level(0.6);
+    assert!((-40.0..-20.0).contains(&ff), "A0 ff phantoms at {ff:.1} dB");
+    assert!(
+        mf < ff - 6.0,
+        "phantoms must grow with force ({mf:.1} vs {ff:.1} dB)"
+    );
+}

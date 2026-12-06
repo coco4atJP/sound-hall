@@ -235,7 +235,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Biwa",
         "琵琶",
         GmFamily::Ethnic,
-        5.29,
+        4.3,
         0.38,
         (40, 76),
         plucked(
@@ -255,7 +255,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Jushichigen (Bass Koto)",
         "十七絃",
         GmFamily::Ethnic,
-        4.48,
+        5.91,
         0.40,
         (31, 67),
         plucked(
@@ -275,7 +275,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Tsugaru Shamisen",
         "津軽三味線",
         GmFamily::Ethnic,
-        5.76,
+        5.07,
         0.28,
         (45, 84),
         plucked(
@@ -295,7 +295,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Taishogoto",
         "大正琴",
         GmFamily::Ethnic,
-        5.09,
+        4.64,
         0.34,
         (55, 91),
         plucked(
@@ -315,7 +315,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Gakuso (Gagaku Koto)",
         "楽箏",
         GmFamily::Ethnic,
-        4.59,
+        5.85,
         0.42,
         (43, 81),
         plucked(
@@ -335,7 +335,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Kokyu",
         "胡弓",
         GmFamily::Strings,
-        5.47,
+        4.88,
         0.40,
         (55, 88),
         SynthEngineKind::BowedString(BowedParams {

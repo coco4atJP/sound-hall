@@ -47,6 +47,23 @@ fn action_noise_scale(note: f32) -> f32 {
         ],
     )
 }
+/// Extra level of the body knock (the key's blow heard through the case and soundboard, below
+/// the string's fundamental) per register, fitted to the energy below the fundamental in the
+/// first 80 ms of the reference recordings: from the middle up a real grand's attack carries
+/// a wooden "tock" only 5–20 dB under the strings.
+fn body_knock_gain(note: f32) -> f32 {
+    super::params::interp_log(
+        note,
+        &[
+            (48.0, 1.0),
+            (60.0, 4.0),
+            (72.0, 3.0),
+            (84.0, 4.0),
+            (96.0, 2.4),
+            (108.0, 14.0),
+        ],
+    )
+}
 /// Bridge force (N) to output scale.
 pub const OUTPUT_SCALE: f32 = 0.01;
 
@@ -214,7 +231,9 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
     }
     let mut modes = Vec::new();
     let t60_f0 = p.t60_f0.max(0.05) as f64;
-    let sigma_0 = 6.9078 / t60_f0;
+    // Measured spectral balance: each partial is heard at the bridge with the level the
+    // recordings of a real instrument give it, relative to the model.
+    let spectrum = p.spectrum.map(|s| s.curve(p.note as f32, p.velocity));
     for n in 1..2000u32 {
         let nf = n as f64;
         let fn_ = nf * f0 * (1.0 + p.inharm as f64 * nf * nf).sqrt();
@@ -234,14 +253,16 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
         let in_gain = phi / (mass * omega);
         // Bridge force of partial n: T·(nπ/L)·y, alternating sign along the series.
         let sign = if n % 2 == 1 { 1.0 } else { -1.0 };
-        let eta = sign * 4.0 * core::f64::consts::PI * (p.mu * p.length) as f64 * f0 * f0 * nf;
+        let heard = spectrum.as_ref().map_or(1.0, |c| c.gain(fn_ as f32) as f64);
+        let eta =
+            sign * 4.0 * core::f64::consts::PI * (p.mu * p.length) as f64 * f0 * f0 * nf * heard;
 
         // Coupled unison strings: λ_i = −σ + iω(1+d_i), coupling c on all pairs.
         // The bridge drains energy through the soundboard's (resistive) admittance, once per
-        // round trip of the wave, so its loss rate is the same for every partial: it is set
-        // by the fundamental's loss, not by the string's own frequency-dependent losses
-        // (scaling it with those would kill the upper partials like a plucked gut string).
-        let sig_c = p.prompt_ratio as f64 * nu * sigma_0 / n_str as f64;
+        // round trip of the wave, so its loss rate is the same for every partial (scaling it
+        // with the string's own frequency-dependent losses would kill the upper partials like
+        // a plucked gut string). Its rate is measured, not derived from the string's loss.
+        let sig_c = p.bridge_sigma as f64 * nu / n_str as f64;
         let c = C64::new(-sig_c, sig_c * pull);
         let lambda: Vec<C64> = (0..n_str)
             .map(|i| {
@@ -756,7 +777,7 @@ impl PianoNote {
         let treble = ((kb - 48.0) / 48.0).clamp(0.0, 1.0);
         self.thump_total = (0.016 * self.sr) as u32;
         self.thump_left = self.thump_total;
-        self.thump_amp = lvl * (0.8 + 0.4 * v);
+        self.thump_amp = lvl * (0.8 + 0.4 * v) * body_knock_gain(kb);
         let fc = 220.0 + 700.0 * v;
         self.thump_k = 1.0 - (-2.0 * core::f32::consts::PI * fc / self.sr).exp();
         self.knock_total = (0.004 * self.sr) as u32;

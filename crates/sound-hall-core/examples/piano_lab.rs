@@ -651,8 +651,8 @@ fn partial_decay(note: u8, vel: u8) {
     let p = NoteParams::new(note, vel as f32 / 127.0, &voicing, SR);
     let (f0, b) = (p.f0, p.inharm);
     println!(
-        "f0 {f0:.2} T60 {:.1} prompt ratio {:.2}",
-        p.t60_f0, p.prompt_ratio
+        "f0 {f0:.2} T60 {:.1} bridge loss {:.2}/s",
+        p.t60_f0, p.bridge_sigma
     );
     let mut n = PianoNote::new(p, SR);
     let mut out: Vec<f32> = (0..(0.04 * SR) as usize).map(|_| n.tick(1.0)).collect();

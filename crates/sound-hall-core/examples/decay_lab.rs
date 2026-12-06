@@ -22,7 +22,7 @@ fn main() {
     for &note in &[28u8, 36, 48, 60, 67, 72, 79, 84, 91, 96] {
         let mut p = NoteParams::new(note, vel / 127.0, &voicing, SR);
         p.t60_f0 *= ts;
-        p.prompt_ratio *= ps;
+        p.bridge_sigma *= ps;
         for d in &mut p.detune_cents {
             *d *= ds;
         }

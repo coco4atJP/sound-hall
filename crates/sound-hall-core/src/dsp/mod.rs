@@ -7,6 +7,7 @@ pub mod filter;
 pub mod math;
 pub mod modal;
 pub mod oscillator;
+pub mod profile;
 pub mod radiator;
 pub mod room;
 pub mod waveguide;

@@ -15,7 +15,10 @@
 //!   strings of [`sympathetic`] and the pedal and damper mechanics.
 //! * [`params`]: per-key scale data of a 2.7 m concert grand (string lengths, tensions,
 //!   inharmonicity, hammer masses and felt stiffness, measured decay times, stretch tuning).
+//! * [`measured`]: the spectral balance of a real grand, measured on recordings and applied
+//!   to the modes through the instrument-neutral [`crate::dsp::profile::SpectralProfile`].
 
+pub mod measured;
 pub mod note;
 pub mod params;
 pub mod soundboard;

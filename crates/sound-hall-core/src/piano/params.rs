@@ -4,8 +4,14 @@
 //! scale designs, Chaigne & Askenfelt's hammer/string parameters, Giordano's felt data,
 //! Young's and Fletcher's inharmonicity curves, Railsback stretch tuning, Weinreich's
 //! coupled-unison decay measurements and Bank's per-partial decay fits).
+//!
+//! Where a quantity could be measured on a real instrument it is fitted to recordings instead:
+//! the decay tables (bridge loss, aftersound, high-frequency loss) and the inharmonicity are
+//! fitted note by note to the Salamander Grand Piano V3 samples (a concert grand recorded by
+//! Alexander Holm, CC-BY 3.0), see `tools/piano-fit/`.
 
 use crate::dsp::math::Rng;
+use crate::dsp::profile::SpectralProfile;
 use crate::synth::patch::HammeredParams;
 
 /// Piecewise log-linear interpolation of `table` (`(x, y)` pairs, ascending `x`, `y > 0`).
@@ -63,18 +69,19 @@ pub fn stretch_cents(note: f32) -> f32 {
 /// Inharmonicity coefficient `B` (`f_n = n·f0·√(1 + B n²)`).
 ///
 /// U-shaped: stiff wound strings at the very bottom, a minimum around the bass break,
-/// ~4e-4 at middle C, rising about a decade every two octaves into the treble.
+/// ~3e-4 at middle C, rising about a decade every two octaves into the treble (fitted to the
+/// partial frequencies of the reference recordings).
 pub fn inharmonicity(note: f32) -> f32 {
     interp_log(
         note,
         &[
             (21.0, 3.2e-4),
-            (28.0, 1.9e-4),
-            (36.0, 1.1e-4),
-            (45.0, 1.0e-4),
-            (52.0, 1.6e-4),
-            (60.0, 3.8e-4),
-            (72.0, 9.0e-4),
+            (28.0, 1.5e-4),
+            (36.0, 8.8e-5),
+            (45.0, 8.8e-5),
+            (52.0, 1.3e-4),
+            (60.0, 3.0e-4),
+            (72.0, 8.4e-4),
             (84.0, 2.3e-3),
             (96.0, 6.0e-3),
             (108.0, 1.5e-2),
@@ -116,50 +123,84 @@ pub fn tension(note: f32) -> f32 {
 }
 
 /// Single-polarisation decay time T60 (s) of the fundamental once the prompt sound has
-/// died away ("aftersound"), as measured on concert grands.
+/// died away ("aftersound"), fitted to the reference recordings. Above C6 their tails are
+/// mostly room sound, so there the table follows the fitted early decay and the published
+/// trend.
 pub fn aftersound_t60(note: f32) -> f32 {
     interp_log(
         note,
         &[
-            (21.0, 40.0),
-            (36.0, 34.0),
-            (48.0, 28.0),
-            (60.0, 21.0),
-            (72.0, 13.0),
-            (84.0, 7.5),
-            (96.0, 4.5),
-            (108.0, 2.8),
+            (21.0, 76.0),
+            (27.0, 64.0),
+            (33.0, 52.0),
+            (39.0, 44.0),
+            (45.0, 37.0),
+            (51.0, 31.0),
+            (57.0, 26.0),
+            (63.0, 22.0),
+            (69.0, 19.5),
+            (75.0, 17.9),
+            (81.0, 14.0),
+            (87.0, 8.0),
+            (93.0, 5.0),
+            (99.0, 4.5),
+            (105.0, 4.0),
+            (108.0, 3.6),
         ],
     )
 }
 
 /// Frequency-dependent string losses: `1/T60(f) = 1/T60(f0) + c·(f² − f0²)`.
-/// Wound bass strings lose their upper partials much faster than plain treble wire.
+/// Fitted to the early decay of the first eight partials of the reference recordings: the
+/// upper partials die at nearly the same rate as the fundamental's prompt sound.
 pub fn hf_loss(note: f32) -> f32 {
     interp_log(
         note,
         &[
-            (21.0, 1.9e-7),
-            (36.0, 1.2e-7),
-            (48.0, 8.0e-8),
-            (60.0, 6.0e-8),
-            (84.0, 4.5e-8),
-            (108.0, 3.8e-8),
+            (21.0, 8.50e-9),
+            (27.0, 9.30e-9),
+            (33.0, 1.07e-8),
+            (39.0, 1.39e-8),
+            (45.0, 1.61e-8),
+            (51.0, 2.13e-8),
+            (57.0, 2.73e-8),
+            (63.0, 2.85e-8),
+            (69.0, 2.89e-8),
+            (75.0, 3.11e-8),
+            (81.0, 3.06e-8),
+            (87.0, 3.00e-8),
+            (93.0, 3.21e-8),
+            (99.0, 3.45e-8),
+            (105.0, 3.50e-8),
+            (108.0, 3.61e-8),
         ],
     )
 }
 
-/// Ratio of extra bridge-coupling loss of the in-phase (vertical) motion to the string's own
-/// loss: sets how fast the loud "prompt sound" falls into the aftersound.
-pub fn prompt_ratio(note: f32) -> f32 {
-    interp_lin(
+/// Loss rate (1/s, amplitude) of the unison's in-phase motion through the bridge into the
+/// soundboard: sets how fast the loud "prompt sound" falls into the aftersound. Fitted to
+/// the first second of the reference recordings, where the fundamental falls 20–35 dB/s from
+/// the middle up while the aftersound behind it lasts for many seconds.
+pub fn bridge_loss(note: f32) -> f32 {
+    interp_log(
         note,
         &[
-            (21.0, 0.9),
-            (60.0, 0.7),
-            (84.0, 0.55),
-            (96.0, 0.45),
-            (108.0, 0.3),
+            (21.0, 0.35),
+            (27.0, 0.37),
+            (33.0, 0.47),
+            (39.0, 0.6),
+            (45.0, 0.76),
+            (51.0, 1.03),
+            (57.0, 1.5),
+            (63.0, 2.13),
+            (69.0, 2.71),
+            (75.0, 3.56),
+            (81.0, 4.62),
+            (87.0, 5.58),
+            (93.0, 5.59),
+            (99.0, 4.2),
+            (105.0, 3.0),
+            (108.0, 2.6),
         ],
     )
 }
@@ -261,6 +302,8 @@ pub struct PianoVoicing {
     pub mechanics: f32,
     /// Stereo spread of the keyboard.
     pub width: f32,
+    /// Measured spectral balance the partials are weighted by, if any.
+    pub spectrum: Option<&'static SpectralProfile>,
 }
 
 impl PianoVoicing {
@@ -275,6 +318,7 @@ impl PianoVoicing {
             damper_t60: p.release_damping.clamp(0.02, 1.0),
             mechanics: p.hammer_thump.clamp(0.0, 2.0),
             width: p.stereo_width.clamp(0.0, 1.0),
+            spectrum: Some(&super::measured::GRAND_SPECTRUM),
         }
     }
 }
@@ -304,7 +348,8 @@ pub struct NoteParams {
     pub hammer_velocity: f32,
     pub t60_f0: f32,
     pub hf_loss: f32,
-    pub prompt_ratio: f32,
+    /// Bridge loss rate of the in-phase unison motion (1/s).
+    pub bridge_sigma: f32,
     /// Horizontal polarisation: fraction of the hammer impulse it receives and its relative
     /// coupling to the bridge.
     pub horiz_in: f32,
@@ -320,6 +365,8 @@ pub struct NoteParams {
     pub mechanics: f32,
     pub velocity: f32,
     pub seed: u64,
+    /// Measured spectral balance (see [`PianoVoicing::spectrum`]).
+    pub spectrum: Option<&'static SpectralProfile>,
 }
 
 impl NoteParams {
@@ -387,7 +434,7 @@ impl NoteParams {
             hammer_velocity: hammer_velocity(velocity),
             t60_f0: aftersound_t60(kb) * voicing.sustain,
             hf_loss: hf_loss(kb),
-            prompt_ratio: prompt_ratio(kb) * voicing.coupling,
+            bridge_sigma: bridge_loss(kb) * voicing.coupling,
             horiz_in: 0.18,
             horiz_out: 0.7,
             f_limit: (0.45 * sr).min(16_000.0),
@@ -399,6 +446,7 @@ impl NoteParams {
             mechanics: voicing.mechanics,
             velocity: velocity.clamp(0.0, 1.0),
             seed,
+            spectrum: voicing.spectrum,
         }
     }
 }

@@ -963,11 +963,12 @@ fn verify_piano_two_stage_decay_and_unison_beating() {
 }
 
 #[test]
-fn verify_piano_sustains_like_a_piano_not_a_plucked_string() {
-    // A struck piano string rings far longer than a plucked one: time to fall 20 dB from
-    // the attack (T20) of a grand runs from several seconds in the bass to over a second
-    // in the fifth octave. Treble unisons must not cancel one another into a short "plink".
-    let t20 = |program: u8, note: u8| {
+fn verify_piano_decay_follows_a_real_grand_not_a_plucked_string() {
+    // Measured on the Salamander Grand Piano recordings (50 ms windows, level re the loudest
+    // of the first four): from the middle up the prompt sound falls about 20 dB in the first
+    // second, then the aftersound keeps the note ringing for many seconds. Two seconds after
+    // the strike a real grand is still only 21–35 dB down, a plucked string long gone.
+    let curve = |program: u8, note: u8| {
         let buf = render_dry_note(program, note, 80, 6.0);
         let mono = mono_of(&buf);
         let win = 2205;
@@ -976,20 +977,33 @@ fn verify_piano_sustains_like_a_piano_not_a_plucked_string() {
             .map(|c| 20.0 * rms(c).max(1e-9).log10())
             .collect();
         let top = env[..4].iter().cloned().fold(-300.0, f32::max);
-        env.iter()
-            .position(|&e| e < top - 20.0)
-            .map_or(6.0, |i| i as f32 * 0.05)
+        move |t: f32| env[(t / 0.05) as usize] - top
     };
-    for &(note, min_t20) in &[(36u8, 4.0_f32), (48, 2.5), (60, 1.8), (72, 1.2), (84, 0.9)] {
-        let t = t20(0, note);
+    // (key, level at 2 s on the recordings minus 8 dB of tolerance)
+    for &(note, floor_2s) in &[
+        (36u8, -29.0_f32),
+        (48, -32.0),
+        (60, -34.0),
+        (72, -31.0),
+        (84, -43.0),
+    ] {
+        let at = curve(0, note)(2.0);
         assert!(
-            t >= min_t20,
-            "piano note {note}: T20 {t:.2} s < {min_t20} s"
+            at > floor_2s,
+            "piano note {note}: {at:.1} dB at 2 s, below {floor_2s} dB"
         );
     }
-    // Middle C on the piano outlasts the same note on the nylon guitar.
-    let (p, g) = (t20(0, 60), t20(24, 60));
-    assert!(p > 1.5 * g, "piano T20 {p:.2} s vs guitar {g:.2} s");
+    // The prompt sound really is prompt (recordings: −23 dB at C4, −22 dB at C5 after 1 s).
+    for &note in &[60u8, 72] {
+        let at = curve(0, note)(1.0);
+        assert!(
+            at < -12.0,
+            "piano note {note}: only {at:.1} dB down after 1 s"
+        );
+    }
+    // Middle C on the piano still rings when the same note on the nylon guitar is gone.
+    let (p, g) = (curve(0, 60)(2.0), curve(24, 60)(2.0));
+    assert!(p > g + 20.0, "piano {p:.1} dB vs guitar {g:.1} dB at 2 s");
 }
 
 #[test]

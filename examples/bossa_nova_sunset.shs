@@ -1,0 +1,143 @@
+# SoundHall Reference Score: Bossa Nova Sunset (ボサノヴァ)
+# Genre: Bossa Nova / Latin Jazz
+# Instruments: Nylon Guitar (24), Grand Piano (0), Vibraphone (11),
+#              Flute (73), Muted Trumpet (59), Acoustic Bass (32), Latin Percussion (ch=9)
+tempo 126
+
+# 16 bars in C major (A: 8 bars, B: 8 bars)
+# Harmony:
+# A: Cmaj9 | A7b9 | Dm9 | G13 | Em7 | A7b9 | Dm9 | G13
+# B: Fmaj7 | Fm6  | Em7 | A7  | Dm9 | G13  | Cmaj9 | Cmaj9
+
+track NylonGuitar ch=0 program=24 vol=96 pan=38 rev=36
+o3 l8 q7 v88
+# A section (syncopated bossa clave comping: 1, 2&, 4)
+[c e b >d<]4 r8 [c e b >d<]8 r4 [c e b >d<]4 |
+[a >c# g bb<]4 r8 [a >c# g bb<]8 r4 [a >c# g bb<]4 |
+[d f >c e<]4 r8 [d f >c e<]8 r4 [d f >c e<]4 |
+[g b >e f<]4 r8 [g b >e f<]8 r4 [g b >e f<]4 |
+[e g b >d<]4 r8 [e g b >d<]8 r4 [e g b >d<]4 |
+[a >c# g bb<]4 r8 [a >c# g bb<]8 r4 [a >c# g bb<]4 |
+[d f >c e<]4 r8 [d f >c e<]8 r4 [d f >c e<]4 |
+[g b >e f<]4 r8 [g b >e f<]8 r4 [g b >d f<]4 |
+# B section
+[f a >c e<]4 r8 [f a >c e<]8 r4 [f a >c e<]4 |
+[f ab >c d<]4 r8 [f ab >c d<]8 r4 [f ab >c d<]4 |
+[e g b >d<]4 r8 [e g b >d<]8 r4 [e g b >d<]4 |
+[a >c# e g<]4 r8 [a >c# e g<]8 r4 [a >c# e g<]4 |
+[d f >c e<]4 r8 [d f >c e<]8 r4 [d f >c e<]4 |
+[g b >e f<]4 r8 [g b >e f<]8 r4 [g b >e f<]4 |
+[c e b >d<]4 r8 [c e b >d<]8 r4 [c e b >d<]4 |
+[c e g b >d<]1
+
+track GrandPiano ch=1 program=0 vol=86 pan=84 rev=44
+o4 l8 q7 v82
+# Sparkling upper-register responses and voicings
+r2 [e g b >d<]4 [g b >d<]4 |
+r2 [g bb >c# e<]4 [bb >c# e<]4 |
+r2 [f a >c e<]4 [a >c e<]4 |
+r2 [f a b >e<]4 [a b >e<]4 |
+r4 [g b >d<]8 [b >d g<]8 r4 [g b >d<]4 |
+r4 [g bb >c#<]8 [bb >c# e<]8 r4 [g bb >c#<]4 |
+r4 [f a >c e<]8 r8 [e a >c<]4 [f a >c<]4 |
+r4 [f a b >e<]4 [f b >d<]4 [e g b]4 |
+# B section
+[a >c e g<]4 r8 [a >c e<]8 r4 [e a >c<]4 |
+[ab >c d f<]4 r8 [ab >c d<]8 r4 [d ab >c<]4 |
+[g b >d f#<]4 r8 [g b >d<]8 r4 [d g b]4 |
+[g >c# e<]4 r8 [g >c# e<]8 r4 [e g >c#<]4 |
+[f a >c e<]4 r8 [a >c e<]8 r4 [e a >c<]4 |
+[f a b >e<]4 r8 [a b >e<]8 r4 [f a b]4 |
+o4 e8 g8 b8 >d8 e4 d4 |
+[c e g b >d<]1
+
+track Flute ch=3 program=73 vol=92 pan=56 rev=48
+o5 l8 q8 v88
+# Lyrical bossa lead melody
+r4 e8 g8 b4 a8 g8 |
+e4. c#8 e4 g4 |
+f4. e8 d4 c8 d8 |
+e4. d8 b4 a4 |
+g4. b8 >d4< b8 g8 |
+bb4. g8 e4 c#4 |
+e4. d8 c4 a8 c8 |
+e2 d2 |
+# B section (soaring lift)
+r4 a8 >c8 e4 d8 c8 |
+d4. c8 ab4 f4 |
+g4. b8 >d4< b8 g8 |
+a4. g8 e4 c#4 |
+f4. e8 d4 c8 d8 |
+e4. d8 b4 g4 |
+b2. g8 e8 |
+g1
+
+track Vibraphone ch=2 program=11 vol=80 pan=72 rev=52
+o4 l4 q8 v78
+# Warm vibraphone shimmer & counter-line
+b2 g2 |
+g2 e2 |
+a2 f2 |
+b2 a2 |
+r4 b8 >d8< b4 g4 |
+r4 bb8 >c#8< g4 e4 |
+r4 a8 >c8< f4 e4 |
+r4 b8 >e8< d4 b4 |
+# B section
+>c2< a2 |
+>c2< ab2 |
+b2 g2 |
+>c#2< g2 |
+>c2< a2 |
+>e2< b2 |
+>d2< b2 |
+[e g b >d<]1
+
+track MutedTrumpet ch=5 program=59 vol=82 pan=46 rev=42
+o4 l8 q7 v84
+# Tacet in first half of A, enters with cool jazz fills
+r1 | r1 | r1 | r1 |
+r2 r8 b8 a8 g8 |
+e2 r2 |
+r2 r8 a8 g8 f8 |
+e4. d8 r2 |
+# B section counter-melody
+r2 e4 f8 g8 |
+ab2 f4 d4 |
+e4. g8 b4 g4 |
+e2 r4 g4 |
+a4. f8 d4 r4 |
+b4. a8 g4 f4 |
+e2. r4 |
+r1
+
+track AcousticBass ch=4 program=32 vol=104 pan=64 rev=20
+o2 l4 q7 v100
+# Classic bossa nova dotted-quarter + eighth bass pattern
+c4. g8 g4. g8 |
+a4. e8 e4. g8 |
+d4. a8 a4. a8 |
+g4. d8 d4. g8 |
+e4. b8 b4. b8 |
+a4. e8 e4. g8 |
+d4. a8 a4. a8 |
+g4. d8 g4 b4 |
+# B section
+f4. >c8 c4.< a8 |
+f4. >c8< ab4 f4 |
+e4. b8 b4. g8 |
+a4. e8 e4. g8 |
+d4. a8 a4. f8 |
+g4. d8 d4. b8 |
+c4. g8 g4. e8 |
+c1
+
+track LatinPercussion ch=9 vol=90 pan=64 rev=28
+l8 v84
+# 16 bars: Bossa kick (36), side stick clave (37), ride (51), maracas (70), bongo (60/61), cabasa (69)
+(
+  [36,37,70]8 70:8 [51,69]8 [36,37,70]8 [36,51,70]8 60:8 [37,69]8 [36,61,70]8 |
+  [36,70]8 69:8 [37,51,70]8 [36,70]8 [36,51,70]8 [37,60]8 69:8 [36,61,70]8
+)*7
+[36,37,70]8 70:8 [51,69]8 [36,37,70]8 [36,51,70]8 60:8 [37,69]8 [36,61,70]8 |
+[36,51,81]1

@@ -1193,12 +1193,12 @@ class SoundHallStudioApp {
     window.addEventListener("pointercancel", endTimelineScrub);
     window.addEventListener("blur", () => {
       this.isTimelineScrubbing = false;
-      if (this.synth && this.pressedKeys?.size) {
-        for (const note of this.pressedKeys) {
-          this.synth.noteOff(this.selectedChannel, note);
-        }
-        this.pressedKeys.clear();
+      const heldNotes = new Set([...this.userHeldNotes, ...this.kbHeldNotes.values()]);
+      for (const note of heldNotes) {
+        this.releaseNote(note);
       }
+      this.kbHeldNotes.clear();
+      this.pointerActiveNote = null;
     });
     this.sliderTimeline.addEventListener("input", () => {
       if (!this.synth) return;

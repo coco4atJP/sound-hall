@@ -168,7 +168,9 @@ pub fn parse_smf(bytes: &[u8]) -> Result<MidiSong, SmfError> {
             let status = if (peek & 0x80) != 0 {
                 if peek < 0xF0 {
                     running_status = peek;
-                } else if peek == 0xF0 || peek == 0xF7 {
+                } else if peek < 0xF8 || peek == 0xFF {
+                    // System Common (0xF0..=0xF7) and Meta (0xFF) clear running status;
+                    // System Real-Time (0xF8..=0xFE) preserve it per MIDI spec.
                     running_status = 0;
                 }
                 peek
@@ -205,6 +207,16 @@ pub fn parse_smf(bytes: &[u8]) -> Result<MidiSong, SmfError> {
             } else if status == 0xF0 || status == 0xF7 {
                 let len = tr.read_vlq()? as usize;
                 let _ = tr.read_bytes(len)?;
+            } else if status >= 0xF0 {
+                // System Common / Real-Time messages: consume their data bytes to stay in sync.
+                let skip = match status {
+                    0xF1 | 0xF3 => 1,
+                    0xF2 => 2,
+                    _ => 0,
+                };
+                if skip > 0 {
+                    let _ = tr.read_bytes(skip)?;
+                }
             } else {
                 let msg_type = status & 0xF0;
                 let ch = status & 0x0F;

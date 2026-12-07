@@ -20,8 +20,14 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Run Clippy
+      - name: Run Clippy (host)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Clippy (WASM)
+        run: cargo clippy -p sound-hall-wasm --target wasm32-unknown-unknown -- -D warnings
+      - name: Check Web wrapper sync
+        run: |
+          diff -u crates/sound-hall-wasm/web/sound-hall.js web/sound-hall.js
+          diff -u crates/sound-hall-wasm/web/worklet-processor.js web/worklet-processor.js
       - name: Run tests
         run: cargo test --workspace
       - name: Build release workspace

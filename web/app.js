@@ -642,6 +642,9 @@ class SoundHallStudioApp {
   }
 
   async ensureAudioStarted() {
+    if (this.audioInitPromise) {
+      return this.audioInitPromise;
+    }
     if (this.audioCtx) {
       if (this.audioCtx.state === "suspended") {
         await this.audioCtx.resume();
@@ -649,54 +652,68 @@ class SoundHallStudioApp {
       return this.synth;
     }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    this.audioCtx = new AudioCtx({ latencyHint: "interactive" });
-    const sr = this.audioCtx.sampleRate;
+    this.audioInitPromise = (async () => {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx({ latencyHint: "interactive" });
+      const sr = ctx.sampleRate;
 
-    if (!this.wasmBytes) {
-      const res = await fetch("./sound_hall_wasm.wasm");
-      this.wasmBytes = await res.arrayBuffer();
-    }
-
-    // Re-instantiate at the exact AudioContext hardware sampleRate
-    const prevScore = this.elScoreTextarea.value;
-    if (this.synth) {
-      this.synth.dispose();
-    }
-    this.synth = await SoundHallWasm.instantiate(this.wasmBytes, sr, 64);
-    this.applySelectedPreset();
-    this.synth.setMasterGain(Number(this.sliderVolume.value) / 100);
-    this.synth.setReverbMix(Number(this.sliderReverb.value) / 100);
-    this.synth.setChorusMix(Number(this.sliderChorus.value) / 100);
-    if (prevScore.trim()) {
-      this.synth.loadScore(prevScore);
-    }
-
-    this.analyser = this.audioCtx.createAnalyser();
-    this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.78;
-    this.timeDomainBuf = new Float32Array(this.analyser.fftSize);
-    this.freqDomainBuf = new Uint8Array(this.analyser.frequencyBinCount);
-
-    this.scriptNode = this.audioCtx.createScriptProcessor(512, 0, 2);
-    this.scriptNode.onaudioprocess = (ev) => {
-      const outL = ev.outputBuffer.getChannelData(0);
-      const outR = ev.outputBuffer.getChannelData(1);
-      if (this.synth) {
-        this.synth.renderPlanar(outL, outR);
-      } else {
-        outL.fill(0);
-        outR.fill(0);
+      if (!this.wasmBytes) {
+        const res = await fetch("./sound_hall_wasm.wasm");
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} loading sound_hall_wasm.wasm`);
+        }
+        this.wasmBytes = await res.arrayBuffer();
       }
-    };
 
-    this.scriptNode.connect(this.analyser);
-    this.analyser.connect(this.audioCtx.destination);
-    await this.audioCtx.resume();
+      // Re-instantiate at the exact AudioContext hardware sampleRate
+      const prevScore = this.elScoreTextarea.value;
+      const nextSynth = await SoundHallWasm.instantiate(this.wasmBytes, sr, 64);
+      const oldSynth = this.synth;
+      this.synth = nextSynth;
+      if (oldSynth) {
+        oldSynth.dispose();
+      }
+      this.applySelectedPreset();
+      this.synth.setMasterGain(Number(this.sliderVolume.value) / 100);
+      this.synth.setReverbMix(Number(this.sliderReverb.value) / 100);
+      this.synth.setChorusMix(Number(this.sliderChorus.value) / 100);
+      if (prevScore.trim()) {
+        this.synth.loadScore(prevScore);
+      }
 
-    this.elStatusEngine.textContent = `Running (${(sr / 1000).toFixed(1)} kHz)`;
-    this.elStatusEngine.className = "pill-value status-running";
-    return this.synth;
+      this.analyser = ctx.createAnalyser();
+      this.analyser.fftSize = 2048;
+      this.analyser.smoothingTimeConstant = 0.78;
+      this.timeDomainBuf = new Float32Array(this.analyser.fftSize);
+      this.freqDomainBuf = new Uint8Array(this.analyser.frequencyBinCount);
+
+      this.scriptNode = ctx.createScriptProcessor(512, 0, 2);
+      this.scriptNode.onaudioprocess = (ev) => {
+        const outL = ev.outputBuffer.getChannelData(0);
+        const outR = ev.outputBuffer.getChannelData(1);
+        if (this.synth) {
+          this.synth.renderPlanar(outL, outR);
+        } else {
+          outL.fill(0);
+          outR.fill(0);
+        }
+      };
+
+      this.scriptNode.connect(this.analyser);
+      this.analyser.connect(ctx.destination);
+      this.audioCtx = ctx;
+      await this.audioCtx.resume();
+
+      this.elStatusEngine.textContent = `Running (${(sr / 1000).toFixed(1)} kHz)`;
+      this.elStatusEngine.className = "pill-value status-running";
+      return this.synth;
+    })();
+
+    try {
+      return await this.audioInitPromise;
+    } finally {
+      this.audioInitPromise = null;
+    }
   }
 
   renderFamilyChips() {
@@ -1169,8 +1186,19 @@ class SoundHallStudioApp {
     this.sliderTimeline.addEventListener("pointerdown", () => {
       this.isTimelineScrubbing = true;
     });
-    this.sliderTimeline.addEventListener("pointerup", () => {
+    const endTimelineScrub = () => {
       this.isTimelineScrubbing = false;
+    };
+    window.addEventListener("pointerup", endTimelineScrub);
+    window.addEventListener("pointercancel", endTimelineScrub);
+    window.addEventListener("blur", () => {
+      this.isTimelineScrubbing = false;
+      if (this.synth && this.pressedKeys?.size) {
+        for (const note of this.pressedKeys) {
+          this.synth.noteOff(this.selectedChannel, note);
+        }
+        this.pressedKeys.clear();
+      }
     });
     this.sliderTimeline.addEventListener("input", () => {
       if (!this.synth) return;
@@ -1205,30 +1233,38 @@ class SoundHallStudioApp {
 
     // WAV Export
     this.elBtnExportWav.addEventListener("click", async () => {
+      if (this.elBtnExportWav.disabled) return;
       if (!this.synth) await this.preloadWasm();
       if (!this.synth) return;
       if (this.synth.seqDurationSec() <= 0.01) {
         this.synth.loadScore(this.elScoreTextarea.value);
       }
       const prevText = this.elBtnExportWav.textContent;
+      this.elBtnExportWav.disabled = true;
       this.elBtnExportWav.textContent = "⏳ Rendering WAV...";
       setTimeout(() => {
-        const wavBytes = this.synth.exportSongWav(true);
-        this.elBtnExportWav.textContent = prevText;
-        if (!wavBytes) {
-          this.setScoreStatus(false, "WAV export failed");
-          return;
+        try {
+          const wavBytes = this.synth.exportSongWav(true);
+          if (!wavBytes) {
+            this.setScoreStatus(false, "WAV export failed");
+            return;
+          }
+          const blob = new Blob([wavBytes], { type: "audio/wav" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "sound-hall-export.wav";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          this.setScoreStatus(true, `Exported WAV (${(wavBytes.length / 1024).toFixed(0)} KB)`);
+        } catch (err) {
+          this.setScoreStatus(false, `WAV export error: ${err.message}`);
+        } finally {
+          this.elBtnExportWav.textContent = prevText;
+          this.elBtnExportWav.disabled = false;
         }
-        const blob = new Blob([wavBytes], { type: "audio/wav" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "sound-hall-export.wav";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        this.setScoreStatus(true, `Exported WAV (${(wavBytes.length / 1024).toFixed(0)} KB)`);
       }, 20);
     });
 
@@ -1543,6 +1579,11 @@ class SoundHallStudioApp {
     const barSlot = w / barCount;
     const barW = Math.max(2, barSlot - 2);
 
+    const grad = ctx.createLinearGradient(0, h, 0, 0);
+    grad.addColorStop(0, "#0284c7");
+    grad.addColorStop(0.65, "#38bdf8");
+    grad.addColorStop(1, "#34d399");
+
     for (let b = 0; b < barCount; b++) {
       // Logarithmic frequency bin mapping
       const norm = b / barCount;
@@ -1561,11 +1602,6 @@ class SoundHallStudioApp {
       const barH = val * (h - 14);
       const x = b * barSlot + 1;
       const y = h - barH;
-
-      const grad = ctx.createLinearGradient(0, h, 0, 0);
-      grad.addColorStop(0, "#0284c7");
-      grad.addColorStop(0.65, "#38bdf8");
-      grad.addColorStop(1, "#34d399");
 
       ctx.fillStyle = grad;
       ctx.fillRect(x, y, barW, barH);

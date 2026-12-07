@@ -217,7 +217,20 @@ export class SoundHallWasm {
     const len = this.exports.sh_render_song_wav(this.ptr, normalize ? 1 : 0);
     if (!len) return null;
     const ptr = this.exports.sh_wav_ptr(this.ptr);
-    return new Uint8Array(this.exports.memory.buffer, ptr, len).slice();
+    const copy = new Uint8Array(this.exports.memory.buffer, ptr, len).slice();
+    if (this.exports.sh_wav_clear) {
+      this.exports.sh_wav_clear(this.ptr);
+    }
+    return copy;
+  }
+
+  _f32Memory() {
+    const buf = this.exports.memory.buffer;
+    if (this._memBuf !== buf) {
+      this._memBuf = buf;
+      this._memF32 = new Float32Array(buf);
+    }
+    return this._memF32;
   }
 
   renderPlanar(leftOut, rightOut) {
@@ -241,7 +254,7 @@ export class SoundHallWasm {
     }
 
     this.exports.sh_render_planar(this.ptr, this._leftPtr, this._rightPtr, frames);
-    const mem = new Float32Array(this.exports.memory.buffer);
+    const mem = this._f32Memory();
     const lOff = this._leftPtr >>> 2;
     const rOff = this._rightPtr >>> 2;
     leftOut.set(mem.subarray(lOff, lOff + frames));

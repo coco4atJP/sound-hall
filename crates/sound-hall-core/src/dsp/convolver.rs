@@ -395,6 +395,8 @@ impl StereoConvolver {
         self.far_fill = 0;
         self.head_fill = 0;
         self.tail_fill = 0;
+        self.far_start = 0;
+        self.t = 0;
         self.out_l.fill(0.0);
         self.out_r.fill(0.0);
     }
@@ -411,9 +413,9 @@ impl StereoConvolver {
             bl.fill(0.0);
             br.fill(0.0);
             self.head.process(&self.head_l, &self.head_r, bl, br);
-            let start = t + 1 - HEAD_BLOCK;
+            let start = t.wrapping_add(1).wrapping_sub(HEAD_BLOCK);
             for i in 0..HEAD_BLOCK {
-                let idx = (start + i) & self.ring_mask;
+                let idx = start.wrapping_add(i) & self.ring_mask;
                 self.out_l[idx] += bl[i];
                 self.out_r[idx] += br[i];
             }
@@ -435,9 +437,12 @@ impl StereoConvolver {
                 self.blk_l.fill(0.0);
                 self.blk_r.fill(0.0);
                 tail.process(&self.tail_l, &self.tail_r, &mut self.blk_l, &mut self.blk_r);
-                let start = t + 1 - TAIL_BLOCK + HEAD_TAPS;
+                let start = t
+                    .wrapping_add(1)
+                    .wrapping_sub(TAIL_BLOCK)
+                    .wrapping_add(HEAD_TAPS);
                 for i in 0..TAIL_BLOCK {
-                    let idx = (start + i) & self.ring_mask;
+                    let idx = start.wrapping_add(i) & self.ring_mask;
                     self.out_l[idx] += self.blk_l[i];
                     self.out_r[idx] += self.blk_r[i];
                 }
@@ -456,7 +461,10 @@ impl StereoConvolver {
                 if let Some(far) = &mut self.far {
                     far.begin(&self.far_l, &self.far_r);
                 }
-                self.far_start = t + 1 - FAR_BLOCK + FAR_TAPS;
+                self.far_start = t
+                    .wrapping_add(1)
+                    .wrapping_sub(FAR_BLOCK)
+                    .wrapping_add(FAR_TAPS);
             }
         }
         self.t = t.wrapping_add(1);

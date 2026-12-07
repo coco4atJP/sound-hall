@@ -3,6 +3,7 @@
 //! only the top strings (which have no dampers) are.
 
 use super::params::{aftersound_t60, stretch_cents};
+use crate::dsp::math::flush_denormal;
 
 const FIRST_KEY: u8 = 21;
 const KEYS: usize = 88;
@@ -11,6 +12,7 @@ const DAMPED_T60: f32 = 0.08;
 
 struct SymString {
     buf: Vec<f32>,
+    mask: usize,
     pos: usize,
     delay: f32,
     g_open: f32,
@@ -29,6 +31,11 @@ pub struct SympatheticStrings {
 
 impl SympatheticStrings {
     pub fn new(sr: f32) -> Self {
+        let sr = if sr.is_finite() {
+            sr.max(8000.0)
+        } else {
+            44100.0
+        };
         let strings = (0..KEYS)
             .map(|i| {
                 let note = FIRST_KEY + i as u8;
@@ -37,8 +44,10 @@ impl SympatheticStrings {
                 let period = sr / f0;
                 let loop_gain = |t60: f32| 10.0_f32.powf(-3.0 * period / (sr * t60));
                 let pos = ((kb - 64.5) / 43.5).clamp(-1.0, 1.0) * 0.5;
+                let buf_len = (period.ceil() as usize + 4).next_power_of_two();
                 SymString {
-                    buf: vec![0.0; period.ceil() as usize + 4],
+                    buf: vec![0.0; buf_len],
+                    mask: buf_len - 1,
                     pos: 0,
                     delay: (period - 0.5).max(1.0),
                     g_open: loop_gain(aftersound_t60(kb) * 0.6),
@@ -85,20 +94,20 @@ impl SympatheticStrings {
             if !s.undamped && s.energy < 1e-14 {
                 continue;
             }
-            let len = s.buf.len();
+            let mask = s.mask;
             let d = s.delay;
             let di = d as usize;
             let frac = d - di as f32;
-            let i0 = (s.pos + len - di) % len;
-            let i1 = (i0 + len - 1) % len;
+            let i0 = s.pos.wrapping_sub(di) & mask;
+            let i1 = i0.wrapping_sub(1) & mask;
             let read = s.buf[i0] * (1.0 - frac) + s.buf[i1] * frac;
             let y = 0.5 * (read + s.prev);
-            s.prev = read;
+            s.prev = flush_denormal(read);
             let g = if s.undamped { s.g_open } else { s.g_damped };
             let x = if s.undamped { input } else { 0.0 };
-            s.buf[s.pos] = y * g + x;
-            s.pos = (s.pos + 1) % len;
-            s.energy = s.energy * ed + y * y * (1.0 - ed) + if s.undamped { 1.0 } else { 0.0 };
+            s.buf[s.pos] = flush_denormal(y * g + x);
+            s.pos = s.pos.wrapping_add(1) & mask;
+            s.energy = flush_denormal(s.energy * ed + y * y * (1.0 - ed));
             out_l += y * s.gain_l;
             out_r += y * s.gain_r;
         }

@@ -148,27 +148,35 @@ struct ModeDesign {
     wo: C64,
 }
 
-/// Eigenvalues of `diag(λ) + c·11ᵀ` (rank-one coupled unison) by Durand–Kerner.
-fn coupled_eigen(lambda: &[C64], c: C64) -> Vec<C64> {
-    let n = lambda.len();
+/// Eigenvalues of `diag(λ) + c·11ᵀ` (rank-one coupled unison, n <= 3) by Durand–Kerner.
+fn coupled_eigen(lambda: &[C64], c: C64) -> ([C64; 3], usize) {
+    let n = lambda.len().min(3);
+    if n == 0 {
+        return ([C64::default(); 3], 0);
+    }
     if n == 1 {
-        return vec![lambda[0] + c];
+        let mut out = [C64::default(); 3];
+        out[0] = lambda[0] + c;
+        return (out, 1);
     }
     // Work around the mean to keep the numbers small.
-    let mean = lambda
+    let mean = lambda[..n]
         .iter()
         .fold(C64::default(), |a, &b| a + b)
         .scale(1.0 / n as f64);
-    let lam: Vec<C64> = lambda.iter().map(|&l| l - mean).collect();
+    let mut lam = [C64::default(); 3];
+    for i in 0..n {
+        lam[i] = lambda[i] - mean;
+    }
     let poly = |m: C64| {
         let mut prod = C64::new(1.0, 0.0);
-        for &l in &lam {
+        for &l in &lam[..n] {
             prod = prod * (m - l);
         }
         let mut sum = C64::default();
         for i in 0..n {
             let mut t = C64::new(1.0, 0.0);
-            for (j, &l) in lam.iter().enumerate() {
+            for (j, &l) in lam[..n].iter().enumerate() {
                 if j != i {
                     t = t * (m - l);
                 }
@@ -177,17 +185,16 @@ fn coupled_eigen(lambda: &[C64], c: C64) -> Vec<C64> {
         }
         prod - c * sum
     };
-    let spread = lam
+    let spread = lam[..n]
         .iter()
         .map(|l| l.abs())
         .fold(c.abs(), f64::max)
         .max(1e-9);
-    let mut roots: Vec<C64> = (0..n)
-        .map(|k| {
-            let a = 0.4 + 2.0 * core::f64::consts::PI * k as f64 / n as f64;
-            C64::new(a.cos(), a.sin()).scale(spread * 0.9)
-        })
-        .collect();
+    let mut roots = [C64::default(); 3];
+    for (k, r) in roots[..n].iter_mut().enumerate() {
+        let a = 0.4 + 2.0 * core::f64::consts::PI * k as f64 / n as f64;
+        *r = C64::new(a.cos(), a.sin()).scale(spread * 0.9);
+    }
     for _ in 0..200 {
         let mut delta = 0.0_f64;
         for k in 0..n {
@@ -197,6 +204,9 @@ fn coupled_eigen(lambda: &[C64], c: C64) -> Vec<C64> {
                     den = den * (roots[k] - roots[j]);
                 }
             }
+            if den.abs() < 1e-30 {
+                continue;
+            }
             let step = poly(roots[k]) / den;
             roots[k] = roots[k] - step;
             delta = delta.max(step.abs());
@@ -205,7 +215,10 @@ fn coupled_eigen(lambda: &[C64], c: C64) -> Vec<C64> {
             break;
         }
     }
-    roots.into_iter().map(|r| r + mean).collect()
+    for r in &mut roots[..n] {
+        *r = *r + mean;
+    }
+    (roots, n)
 }
 
 fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
@@ -264,14 +277,14 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
         // a plucked gut string). Its rate is measured, not derived from the string's loss.
         let sig_c = p.bridge_sigma as f64 * nu / n_str as f64;
         let c = C64::new(-sig_c, sig_c * pull);
-        let lambda: Vec<C64> = (0..n_str)
-            .map(|i| {
-                let r = 2.0_f64.powf(p.detune_cents[i] as f64 / 1200.0);
-                C64::new(-sigma_s, omega * r)
-            })
-            .collect();
-        let eig = coupled_eigen(&lambda, c);
-        for (k, &mu) in eig.iter().enumerate() {
+        let n_clamped = n_str.min(3);
+        let mut lambda = [C64::default(); 3];
+        for (i, slot) in lambda[..n_clamped].iter_mut().enumerate() {
+            let r = 2.0_f64.powf(p.detune_cents[i] as f64 / 1200.0);
+            *slot = C64::new(-sigma_s, omega * r);
+        }
+        let (eig_arr, eig_len) = coupled_eigen(&lambda[..n_clamped], c);
+        for (k, &mu) in eig_arr[..eig_len].iter().enumerate() {
             // Eigenvector v_i = 1/(μ − λ_i) (the system is complex symmetric, so it is also
             // the left eigenvector). With hammer weights h, the mode is driven by (hᵀv) and
             // heard at the bridge through (1ᵀv) and under the hammer through (hᵀv), each over
@@ -279,7 +292,7 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
             let mut one_v = C64::default();
             let mut h_v = C64::default();
             let mut v_v = C64::default();
-            for (i, &l) in lambda.iter().enumerate() {
+            for (i, &l) in lambda[..n_clamped].iter().enumerate() {
                 let vi = C64::new(1.0, 0.0) / (mu - l);
                 one_v = one_v + vi;
                 h_v = h_v + vi.scale(hit[i]);
@@ -313,6 +326,11 @@ fn design_modes(p: &NoteParams) -> Vec<ModeDesign> {
 
 impl PianoNote {
     pub fn new(p: NoteParams, sr: f32) -> Self {
+        let sr = if sr.is_finite() {
+            sr.max(8000.0)
+        } else {
+            44100.0
+        };
         let mut note = Self {
             sr,
             rot_re: Vec::new(),
@@ -536,12 +554,20 @@ impl PianoNote {
 
     fn update_rotations(&mut self) {
         let dt = 1.0 / self.sr as f64;
+        let dts = dt / OVERSAMPLE as f64;
         let bend = self.bend as f64;
+        let has_sub = self.sub_re.len() == self.z_re.len();
         for i in 0..self.z_re.len() {
             let s = (self.sigma[i] + self.damp_sigma[i]) as f64;
-            let r = C64::new(-s * dt, self.omega[i] as f64 * dt * bend).exp();
+            let w = self.omega[i] as f64 * bend;
+            let r = C64::new(-s * dt, w * dt).exp();
             self.rot_re[i] = r.re as f32;
             self.rot_im[i] = r.im as f32;
+            if has_sub {
+                let rs = C64::new(-s * dts, w * dts).exp();
+                self.sub_re[i] = rs.re as f32;
+                self.sub_im[i] = rs.im as f32;
+            }
         }
     }
 
@@ -575,14 +601,19 @@ impl PianoNote {
             let dts = 1.0 / (self.sr * OVERSAMPLE as f32);
             if h.in_contact {
                 for _ in 0..OVERSAMPLE {
-                    let delta = h.y - self.contact_displacement();
+                    let delta = (h.y - self.contact_displacement()).clamp(-0.05, 0.05);
                     // Hysteretic felt (Stulov): the force follows the compression *and* its
                     // rate, so it rises faster than it falls.
                     let dp = if delta > 0.0 { delta.powf(h.p) } else { 0.0 };
                     let hyst = h.hyst * (dp - h.prev_dp) / dts;
                     h.prev_dp = dp;
-                    let f = if dp > 0.0 {
+                    let f_raw = if dp > 0.0 {
                         (h.k * (dp + hyst)).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let f = if f_raw.is_finite() {
+                        f_raw.min(5000.0)
                     } else {
                         0.0
                     };
@@ -625,8 +656,8 @@ impl PianoNote {
             h.t += 1;
             if !h.in_contact && h.t as f32 > HAMMER_WINDOW * self.sr {
                 self.hammer = None;
-                self.sub_re = Vec::new();
-                self.sub_im = Vec::new();
+                self.sub_re.clear();
+                self.sub_im.clear();
             } else {
                 self.hammer = Some(h);
             }
@@ -728,7 +759,7 @@ impl PianoNote {
         let floor = self.ref_amp * CULL_REL;
         let mut i = 0;
         while i < self.z_re.len() {
-            if amps[i] < floor {
+            if !amps[i].is_finite() || amps[i] < floor {
                 let last = self.z_re.len() - 1;
                 amps.swap(i, last);
                 for v in [
@@ -754,7 +785,7 @@ impl PianoNote {
         }
         self.cull_scratch = amps;
         let scaled = total * OUTPUT_SCALE;
-        if (total < self.ref_amp * END_REL || scaled < END_ABS)
+        if (!total.is_finite() || total < self.ref_amp * END_REL || scaled < END_ABS)
             && self.thump_left == 0
             && self.knock_left == 0
             && self.dnoise_left == 0
@@ -829,11 +860,12 @@ mod tests {
                 .map(|&k| C64::new(-2.9, w * (1.0 + k * det * 5.8e-4) + 0.01 * k))
                 .collect();
             let c = C64::new(-1.5, 0.2);
-            let eig = coupled_eigen(&lam, c);
+            let (eig_arr, eig_len) = coupled_eigen(&lam, c);
+            let eig = &eig_arr[..eig_len];
             let tr_l = lam.iter().fold(C64::default(), |a, &b| a + b) + c.scale(3.0);
             let tr_e = eig.iter().fold(C64::default(), |a, &b| a + b);
             assert!((tr_l - tr_e).abs() < 1e-6, "{tr_l:?} vs {tr_e:?}");
-            for e in &eig {
+            for e in eig {
                 // Secular equation 1 = c Σ 1/(μ − λ_i)
                 let s = lam
                     .iter()
@@ -842,7 +874,7 @@ mod tests {
                 assert!(r.abs() < 1e-6, "residual {r:?} for {e:?}");
             }
             // Decays lie between the bare string and string + full coupling.
-            for e in &eig {
+            for e in eig {
                 assert!(-e.re > 2.9 - 1e-6 && -e.re < 2.9 + 4.5 + 1e-6, "{e:?}");
             }
         }

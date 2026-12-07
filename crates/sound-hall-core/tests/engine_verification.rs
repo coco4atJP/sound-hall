@@ -422,7 +422,7 @@ fn verify_preset_lookup_and_search() {
 
 #[test]
 fn audit_smf_malformed_and_overflow_inputs() {
-    use sound_hall_core::{MidiEvent, MidiSong, SmfError, TimedEvent};
+    use sound_hall_core::{MidiSong, SmfError, TimedEvent};
 
     // Truncated header
     assert!(parse_smf(b"MThd\x00").is_err());
@@ -462,7 +462,7 @@ fn audit_smf_malformed_and_overflow_inputs() {
         vec![
             TimedEvent {
                 time_sec: 0.0,
-                event: MidiEvent::NoteOn {
+                event: sound_hall_core::MidiEvent::NoteOn {
                     channel: 0,
                     note: 60,
                     velocity: 100,
@@ -470,7 +470,7 @@ fn audit_smf_malformed_and_overflow_inputs() {
             },
             TimedEvent {
                 time_sec: 1.0e9,
-                event: MidiEvent::NoteOff {
+                event: sound_hall_core::MidiEvent::NoteOff {
                     channel: 0,
                     note: 60,
                 },
@@ -1077,4 +1077,134 @@ fn verify_piano_bass_has_phantom_partials_at_fortissimo() {
         mf < ff - 6.0,
         "phantoms must grow with force ({mf:.1} vs {ff:.1} dB)"
     );
+}
+
+#[test]
+fn plucked_string_release_after_long_hold_fades_smoothly() {
+    let sr = 44100.0;
+    let mut engine = SoundHallEngine::new(sr);
+    engine.set_reverb_mix(0.0);
+    engine.set_chorus_mix(0.0);
+    // Program 24 = Acoustic Guitar (Nylon) -> PluckedString
+    engine.program_change(0, 24);
+    engine.note_on(0, 52, 110);
+
+    // Hold for 0.8s (longer than release_damping * 4.5).
+    let mut hold = vec![0.0_f32; (0.8 * sr) as usize * 2];
+    engine.render_stereo(&mut hold);
+    assert!(
+        engine.active_voice_count() >= 1,
+        "guitar voice should still be ringing during hold"
+    );
+
+    // Release and verify it fades rather than vanishing on the first sample.
+    engine.note_off(0, 52);
+    let mut tail = vec![0.0_f32; (0.03 * sr) as usize * 2];
+    engine.render_stereo(&mut tail);
+    assert!(
+        rms(&tail) > 1e-4,
+        "plucked release after long hold must not cut to zero immediately (rms={})",
+        rms(&tail)
+    );
+}
+
+#[test]
+fn piano_program_change_before_retrigger_switches_instrument() {
+    let sr = 44100.0;
+    let mut engine = SoundHallEngine::new(sr);
+    engine.set_reverb_mix(0.0);
+    engine.set_chorus_mix(0.0);
+
+    // Play piano on ch 0, note 60, then switch to Violin (40) and re-trigger note 60.
+    engine.program_change(0, 0);
+    engine.note_on(0, 60, 100);
+    let mut buf = vec![0.0_f32; (0.1 * sr) as usize * 2];
+    engine.render_stereo(&mut buf);
+
+    engine.program_change(0, 40);
+    engine.note_on(0, 60, 100);
+    // After 10ms the old piano voice has faded out via steal and the new violin voice is active.
+    let mut settle = vec![0.0_f32; (0.02 * sr) as usize * 2];
+    engine.render_stereo(&mut settle);
+    assert_eq!(engine.active_voice_count(), 1);
+    let mut sustain = vec![0.0_f32; (0.4 * sr) as usize * 2];
+    engine.render_stereo(&mut sustain);
+    assert!(rms(&sustain) > 1e-3);
+}
+
+#[test]
+fn room_ir_with_coincident_mics_is_finite() {
+    let mut spec = sound_hall_core::dsp::room::RoomSpec::concert_hall(0.5, 0.35);
+    spec.mic_spacing = 0.0;
+    let ir = sound_hall_core::dsp::room::room_ir(&spec, 44100.0);
+    for src in &ir.ir {
+        for ch in src {
+            assert!(!ch.is_empty());
+            assert!(
+                ch.iter().all(|s| s.is_finite()),
+                "coincident mic IR must be finite"
+            );
+        }
+    }
+}
+
+#[test]
+fn score_mid_song_tempo_change_is_monotonic() {
+    let src = "tempo 120\ntrack Lead ch=0 program=0\no4 l4 c d\ntempo 60\ne f\n";
+    let song = parse_score(src).expect("valid score with mid-song tempo change");
+    let note_on_times: Vec<f64> = song
+        .events
+        .iter()
+        .filter_map(|e| match e.event {
+            sound_hall_core::MidiEvent::NoteOn { .. } => Some(e.time_sec),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(note_on_times.len(), 4);
+    assert!((note_on_times[0] - 0.0).abs() < 1e-6);
+    assert!((note_on_times[1] - 0.5).abs() < 1e-6);
+    assert!((note_on_times[2] - 1.0).abs() < 1e-6);
+    assert!((note_on_times[3] - 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn smf_parser_stays_in_sync_across_system_common_messages() {
+    // Minimal Format 0 SMF containing:
+    // delta=0, NoteOn ch0 60 100
+    // delta=0, 0xF2 (Song Position Pointer, 2 data bytes: 0x01, 0x02)
+    // delta=0, 0xF3 (Song Select, 1 data byte: 0x05)
+    // delta=96, NoteOff ch0 60 0
+    // delta=0, EndOfTrack
+    let track_data: Vec<u8> = vec![
+        0x00, 0x90, 60, 100, 0x00, 0xF2, 0x01, 0x02, 0x00, 0xF3, 0x05, 0x60, 0x80, 60, 0x00, 0x00,
+        0xFF, 0x2F, 0x00,
+    ];
+    let mut smf = Vec::new();
+    smf.extend_from_slice(b"MThd");
+    smf.extend_from_slice(&6u32.to_be_bytes());
+    smf.extend_from_slice(&0u16.to_be_bytes()); // format 0
+    smf.extend_from_slice(&1u16.to_be_bytes()); // 1 track
+    smf.extend_from_slice(&96u16.to_be_bytes()); // 96 ppq
+    smf.extend_from_slice(b"MTrk");
+    smf.extend_from_slice(&(track_data.len() as u32).to_be_bytes());
+    smf.extend_from_slice(&track_data);
+
+    let song = parse_smf(&smf).expect("SMF with system common messages must parse cleanly");
+    let note_ons = song
+        .events
+        .iter()
+        .filter(|e| matches!(e.event, sound_hall_core::MidiEvent::NoteOn { note: 60, .. }))
+        .count();
+    let note_offs = song
+        .events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.event,
+                sound_hall_core::MidiEvent::NoteOff { note: 60, .. }
+            )
+        })
+        .count();
+    assert_eq!(note_ons, 1);
+    assert_eq!(note_offs, 1);
 }

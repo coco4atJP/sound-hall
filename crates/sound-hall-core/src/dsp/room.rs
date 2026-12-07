@@ -87,16 +87,24 @@ impl RoomSpec {
 
     fn rt_at(&self, f: f64) -> f64 {
         let r = &self.rt60;
+        if r.is_empty() {
+            return 1.0;
+        }
         if f <= r[0].0 {
-            return r[0].1;
+            return r[0].1.max(0.05);
         }
         for w in r.windows(2) {
             if f <= w[1].0 {
-                let t = (f / w[0].0).ln() / (w[1].0 / w[0].0).ln();
-                return w[0].1 + t * (w[1].1 - w[0].1);
+                let denom = (w[1].0 / w[0].0.max(1e-6)).ln();
+                let t = if denom.abs() > 1e-12 {
+                    ((f / w[0].0.max(1e-6)).ln() / denom).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                return (w[0].1 + t * (w[1].1 - w[0].1)).max(0.05);
             }
         }
-        r[r.len() - 1].1
+        r[r.len() - 1].1.max(0.05)
     }
 
     fn volume(&self) -> f64 {
@@ -159,7 +167,11 @@ fn gauss(rng: &mut Rng) -> f64 {
 
 /// Cardioid pickup with a little leakage, as real capsules have.
 fn cardioid(axis: [f64; 3], dir: [f64; 3]) -> f64 {
-    let c = (axis[0] * dir[0] + axis[1] * dir[1] + axis[2] * dir[2]) / (norm(axis) * norm(dir));
+    let denom = norm(axis) * norm(dir);
+    if denom <= 1e-12 {
+        return 1.0;
+    }
+    let c = ((axis[0] * dir[0] + axis[1] * dir[1] + axis[2] * dir[2]) / denom).clamp(-1.0, 1.0);
     0.08 + 0.92 * 0.5 * (1.0 + c)
 }
 
@@ -308,12 +320,16 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
                         for (mi, (pos, axis)) in mics.iter().enumerate() {
                             let d = sub(img, *pos);
                             let r = norm(d);
+                            if r <= 1e-6 {
+                                continue;
+                            }
                             let t = r / C - t_ref;
                             if !(0.0..t_early).contains(&t) {
                                 continue;
                             }
                             // Fade the discrete reflections out across the mixing time.
-                            let x = ((t - t_mix) / (t_early - t_mix)).clamp(0.0, 1.0);
+                            let mix_span = (t_early - t_mix).max(1e-6);
+                            let x = ((t - t_mix) / mix_span).clamp(0.0, 1.0);
                             let w_early = (0.5 * std::f64::consts::PI * x).cos();
                             let amp =
                                 beta.powi(hits as i32) * cardioid(*axis, d) * r_ref / r * w_early;
@@ -390,21 +406,27 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
             count += 1.0;
             f *= 1.12;
         }
-        let band_norm = (count / probe).sqrt();
+        let band_norm = if probe > 1e-12 {
+            (count / probe).sqrt()
+        } else {
+            1.0
+        };
+        let ramp_span = (t_early - first).max(1e-6);
         let noise: [Vec<f64>; 2] =
             core::array::from_fn(|_| (0..len).map(|_| gauss(&mut rng)).collect());
         for &fc in &centres {
             let rt = spec.rt_at(fc);
             // Diffuse-field coherence of the capsule pair at this frequency.
             let k = 2.0 * std::f64::consts::PI * fc / C * spec.mic_spacing;
-            let coh = (0.75 * (k.sin() / k)).clamp(0.0, 0.75);
+            let sinc = if k.abs() < 1e-9 { 1.0 } else { k.sin() / k };
+            let coh = (0.75 * sinc).clamp(0.0, 0.75);
             let mut bp: [Bq; 2] = [Bq::bandpass(fc, q, sr); 2];
             let decay = -6.907_755 / (rt * sr);
             for i in 0..len {
                 let t = i as f64 / sr;
                 let a = bp[0].process(noise[0][i]) * band_norm;
                 let b = bp[1].process(noise[1][i]) * band_norm;
-                let ramp = ((t - first) / (t_early - first)).clamp(0.0, 1.0);
+                let ramp = ((t - first) / ramp_span).clamp(0.0, 1.0);
                 let w = (0.5 * std::f64::consts::PI * ramp).sin();
                 let env = level * w * ((i as f64 + t_ref * sr) * decay).exp();
                 out[si][0][i] += env * a;

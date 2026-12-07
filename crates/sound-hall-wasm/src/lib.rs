@@ -21,6 +21,7 @@ pub struct WasmStudio {
     seq_cursor_frame: usize,
     seq_event_idx: usize,
     seq_total_frames: usize,
+    channel_active_notes: [[u64; 2]; 16],
     active_notes_bitmap: [u64; 2],
     channel_programs: [u8; 16],
     channel_banks: [u8; 16],
@@ -43,6 +44,7 @@ impl WasmStudio {
             seq_cursor_frame: 0,
             seq_event_idx: 0,
             seq_total_frames: 0,
+            channel_active_notes: [[0; 2]; 16],
             active_notes_bitmap: [0; 2],
             channel_programs: [0; 16],
             channel_banks: [0; 16],
@@ -55,18 +57,32 @@ impl WasmStudio {
     }
 
     #[inline]
-    fn set_note_bit(&mut self, note: u8, active: bool) {
+    fn recompute_active_bitmap(&mut self) {
+        let mut lo = 0u64;
+        let mut hi = 0u64;
+        for ch_bits in &self.channel_active_notes {
+            lo |= ch_bits[0];
+            hi |= ch_bits[1];
+        }
+        self.active_notes_bitmap = [lo, hi];
+    }
+
+    #[inline]
+    fn set_note_bit(&mut self, ch: usize, note: u8, active: bool) {
         let n = (note & 0x7F) as usize;
         let word = n >> 6;
         let bit = n & 63;
         if active {
+            self.channel_active_notes[ch][word] |= 1u64 << bit;
             self.active_notes_bitmap[word] |= 1u64 << bit;
         } else {
-            self.active_notes_bitmap[word] &= !(1u64 << bit);
+            self.channel_active_notes[ch][word] &= !(1u64 << bit);
+            self.recompute_active_bitmap();
         }
     }
 
     fn clear_telemetry_notes(&mut self) {
+        self.channel_active_notes = [[0; 2]; 16];
         self.active_notes_bitmap = [0; 2];
         self.channel_gate_frames = [0; 16];
     }
@@ -78,7 +94,7 @@ impl WasmStudio {
             self.note_off(ch, n);
             return;
         }
-        self.set_note_bit(n, true);
+        self.set_note_bit(c, n, true);
         self.channel_last_note[c] = n;
         let scaled_gate =
             ((self.gate_max_frames as f32) * (0.4 + 0.6 * (vel.min(127) as f32 / 127.0))) as u32;
@@ -87,8 +103,9 @@ impl WasmStudio {
     }
 
     pub fn note_off(&mut self, ch: u8, note: u8) {
+        let c = (ch & 0x0F) as usize;
         let n = note & 0x7F;
-        self.set_note_bit(n, false);
+        self.set_note_bit(c, n, false);
         self.engine.note_off(ch, n);
     }
 
@@ -99,11 +116,13 @@ impl WasmStudio {
     }
 
     pub fn control_change(&mut self, ch: u8, cc: u8, value: u8) {
+        let c = (ch & 0x0F) as usize;
         if cc == 0 {
-            self.channel_banks[(ch & 0x0F) as usize] = value & 0x7F;
+            self.channel_banks[c] = value & 0x7F;
         }
         if matches!(cc, 120 | 123..=127) {
-            self.active_notes_bitmap = [0; 2];
+            self.channel_active_notes[c] = [0; 2];
+            self.recompute_active_bitmap();
         }
         self.engine.control_change(ch, cc, value);
     }
@@ -365,7 +384,7 @@ pub extern "C" fn sh_engine_new(sample_rate: f32, max_voices: u32) -> *mut WasmS
     let voices = if max_voices == 0 {
         64
     } else {
-        max_voices as usize
+        (max_voices as usize).clamp(1, 256)
     };
     let studio = WasmStudio::new(sample_rate, voices);
     Box::into_raw(Box::new(studio))
@@ -803,6 +822,17 @@ pub unsafe extern "C" fn sh_wav_ptr(ptr: *const WasmStudio) -> *const u8 {
 #[no_mangle]
 pub unsafe extern "C" fn sh_wav_len(ptr: *const WasmStudio) -> usize {
     ptr.as_ref().map(|s| s.wav_buffer.len()).unwrap_or(0)
+}
+
+/// Releases the cached WAV export buffer memory back to the allocator.
+///
+/// # Safety
+/// `ptr` must be a valid pointer from `sh_engine_new`.
+#[no_mangle]
+pub unsafe extern "C" fn sh_wav_clear(ptr: *mut WasmStudio) {
+    if let Some(studio) = ptr.as_mut() {
+        studio.wav_buffer = Vec::new();
+    }
 }
 
 /// Renders `frames` interleaved stereo f32 frames (`frames * 2` floats) to `out_ptr`.

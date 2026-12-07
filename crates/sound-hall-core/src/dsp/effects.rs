@@ -215,20 +215,28 @@ impl HallReverb {
     }
 
     pub fn set_room_size(&mut self, room_size: f32) {
-        self.room_size = if room_size.is_finite() {
+        let next = if room_size.is_finite() {
             room_size.clamp(0.1, 0.96)
         } else {
             0.78
         };
+        if (next - self.room_size).abs() < 1e-4 {
+            return;
+        }
+        self.room_size = next;
         self.update_tank();
     }
 
     pub fn set_damp(&mut self, damp: f32) {
-        self.damp = if damp.is_finite() {
+        let next = if damp.is_finite() {
             damp.clamp(0.0, 0.95)
         } else {
             0.38
         };
+        if (next - self.damp).abs() < 1e-4 {
+            return;
+        }
+        self.damp = next;
         self.update_tank();
     }
 

@@ -46,8 +46,8 @@ impl Fft {
     pub fn step(&self, re: &mut [f32], im: &mut [f32], sign: f32, step: usize) {
         let n = self.n;
         if step == 0 {
-            for i in 0..n {
-                let j = self.rev[i] as usize;
+            for (i, &rev_j) in self.rev[..n].iter().enumerate() {
+                let j = rev_j as usize;
                 if j > i {
                     re.swap(i, j);
                     im.swap(i, j);

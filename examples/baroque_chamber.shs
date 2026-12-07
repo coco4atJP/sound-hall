@@ -1,0 +1,151 @@
+# SoundHall Reference Score: Baroque Chamber Concerto (バロック室内楽)
+# Genre: Baroque Chamber / Classical
+# Instruments: Harpsichord (6), Solo Violin (40), Oboe (68), Bassoon (70),
+#              Cello (42), Church Organ (19), Timpani (47)
+tempo 108
+
+# 16 bars in D minor (contrapuntal ritornello + episode + triumphant Picardy cadence)
+
+track Harpsichord ch=0 program=6 vol=84 pan=36 rev=44
+o4 l16 q7 v84
+# Driving baroque continuo arpeggios
+d16 f16 a16 f16 d16 f16 a16 f16 d16 f16 a16 f16 d16 f16 a16 f16 |
+c#16 e16 a16 e16 c#16 e16 a16 e16 c#16 e16 a16 e16 c#16 e16 a16 e16 |
+d16 f16 a16 f16 d16 f16 a16 f16 c16 f16 a16 f16 c16 f16 a16 f16 |
+bb16 d16 g16 d16 bb16 d16 g16 d16 a16 c#16 e16 g16 a16 g16 e16 c#16 |
+d16 f16 a16 >d16< a16 f16 d16 f16 c16 e16 g16 >c16< g16 e16 c16 e16 |
+bb16 d16 f16 bb16 f16 d16 bb16 d16 a16 c#16 e16 a16 e16 c#16 a16 c#16 |
+g16 bb16 d16 g16 d16 bb16 g16 bb16 a16 c#16 e16 g16 e16 c#16 a16 g16 |
+f16 a16 d16 a16 f16 d16 f16 a16 d2 |
+# Episode (relative major F -> sequence back to Dm)
+f16 a16 c16 a16 f16 a16 c16 a16 e16 g16 c16 g16 e16 g16 c16 g16 |
+d16 f16 bb16 f16 d16 f16 bb16 f16 c16 e16 a16 e16 c16 e16 a16 e16 |
+bb16 d16 g16 d16 bb16 d16 g16 d16 a16 c16 f16 c16 a16 c16 f16 c16 |
+g16 bb16 e16 bb16 g16 bb16 e16 bb16 a16 c#16 e16 a16 e16 c#16 a16 c#16 |
+d16 f16 a16 >d16< a16 f16 d16 f16 g16 bb16 d16 g16 d16 bb16 g16 bb16 |
+a16 d16 f16 a16 f16 d16 a16 d16 a16 c#16 e16 g16 e16 c#16 a16 g16 |
+f16 a16 d16 f16 e16 g16 c#16 e16 d16 f16 a16 >d16< a16 f16 d16 f16 |
+[d f# a >d<]1
+
+track SoloViolin ch=1 program=40 vol=94 pan=44 rev=48
+o5 l8 q8 v90
+# Principal baroque theme with 16th-note ornamentation
+d8 f8 a4 g16 f16 e16 d16 c#8 e8 |
+a4 g8 f8 e8 d8 c#8 e8 |
+f8 d8 a8 f8 e8 c8 a8 f8 |
+g8 bb8 >d8< bb8 a4 r4 |
+>d8 c8< bb8 a8 g8 bb8 a8 g8 |
+f8 a8 g8 f8 e8 g8 f8 e8 |
+d8 f8 e8 d8 c#8 e8 a8 g8 |
+f8 e8 d4 d2 |
+# Episode in F major (conversing with Oboe)
+a4 >c8< a8 g4 bb8 g8 |
+f4 a8 f8 e4 g8 e8 |
+d4 g8 f8 e4 a8 g8 |
+f8 e8 d8 e8 c#4 a4 |
+d16 e16 f16 g16 a8 f8 g16 a16 bb16 a16 g8 e8 |
+f16 g16 a16 g16 f8 d8 e16 f16 g16 f16 e8 c#8 |
+d8 f8 a8 >d8< c#8 e8 a8 g8 |
+f#1
+
+track Oboe ch=2 program=68 vol=88 pan=74 rev=48
+o5 l8 q8 v86
+# Contrapuntal canon entering 1 bar after Violin
+r1 |
+r4 d8 f8 a4 g16 f16 e16 d16 |
+c#8 e8 a4 g8 f8 e8 c8 |
+d8 g8 bb8 g8 e4 c#4 |
+f4 d4 e4 c4 |
+d4 bb4 c#4 a4 |
+bb4 g4 a4 e4 |
+d4 f8 e8 d2 |
+# Episode canon response
+r4 f8 a8 g4 e8 g8 |
+f4 d8 f8 e4 c8 e8 |
+d4 bb8 d8 c4 f8 e8 |
+d8 c8 bb8 g8 a4 e4 |
+f4 a8 d8 bb4 g8 bb8 |
+a4 f8 a8 g4 e8 g8 |
+f8 a8 d8 f8 e8 g8 f8 e8 |
+d1
+
+track Bassoon ch=3 program=70 vol=88 pan=68 rev=42
+o3 l8 q7 v88
+# Agile baroque bassoon counterpoint
+d4 a4 f4 d4 |
+a4 e4 c#4 a4 |
+d4 f4 c4 a4 |
+g4 bb4 a4 e4 |
+d8 f8 a8 f8 c8 e8 g8 e8 |
+bb8 d8 f8 d8 a8 c#8 e8 c#8 |
+g8 bb8 d8 bb8 a8 e8 c#8 a8 |
+d8 f8 a8 f8 d2 |
+# Episode walking eighth bass
+f4 a4 c4 e4 |
+bb4 d4 a4 c4 |
+g4 bb4 f4 a4 |
+e4 g4 a4 e4 |
+d4 f4 g4 bb4 |
+a4 f4 a4 e4 |
+d4 g4 a4 a4 |
+d1
+
+track Cello ch=4 program=42 vol=94 pan=84 rev=44
+o2 l2 q8 v92
+# Warm continuo cello foundation
+d2 d2 |
+a2 a2 |
+d2 c2 |
+bb2 a2 |
+d2 c2 |
+bb2 a2 |
+g2 a2 |
+d2 d2 |
+# Episode
+f2 e2 |
+d2 c2 |
+bb2 a2 |
+g2 a2 |
+d2 g2 |
+a2 a2 |
+d4 g4 a4 a4 |
+d1
+
+track ChurchOrgan ch=5 program=19 vol=74 pan=64 rev=58
+o3 l1 q8 v78
+# Sustaining baroque organ continuo (subtle support)
+[d f a]1 |
+[c# e a]1 |
+[d f a]2 [c f a]2 |
+[bb d g]2 [a c# e]2 |
+[d f a]2 [c e g]2 |
+[bb d f]2 [a c# e]2 |
+[g bb d]2 [a c# e]2 |
+[d f a]1 |
+# Episode
+[f a >c<]2 [e g >c<]2 |
+[d f bb]2 [c e a]2 |
+[bb d g]2 [a c f]2 |
+[g bb e]2 [a c# e]2 |
+[d f a]2 [g bb >d<]2 |
+[a d f]2 [a c# e]2 |
+[d f a]2 [a c# e]2 |
+[d f# a >d<]1
+
+track Timpani ch=6 program=47 vol=86 pan=54 rev=46
+o2 l4 q7 v90
+# Ceremonial baroque cadence timpani
+d4 r4 r2 |
+a4 r4 r2 |
+d4 r4 r2 |
+r2 a4 a4 |
+d4 r4 r2 |
+r2 a4 r4 |
+r2 a8 a8 a4 |
+d4 a4 d2 |
+# Episode tacet until final climax
+r1 | r1 | r1 | r2 a4 a4 |
+d4 r4 r2 |
+r2 a4 a4 |
+d4 r4 a8 a8 a4 |
+d1

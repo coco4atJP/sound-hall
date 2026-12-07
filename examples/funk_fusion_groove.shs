@@ -1,0 +1,110 @@
+# SoundHall Reference Score: Funk Fusion Groove (ファンク・フュージョン)
+# Genre: Funk / Acid Jazz Fusion
+# Instruments: Clavinet (7), Rhodes EP (4), Drawbar Organ (16), Slap Bass (36),
+#              Brass Section (61), Alto Sax (65), Funk Drum Kit (ch=9)
+tempo 112
+
+# 16 bars in D Dorian (A: 8 bars vamp Dm9-G13, B: 8 bars turnaround Bbmaj7-A7#9-Dm9-G13)
+
+track Clavinet ch=0 program=7 vol=92 pan=34 rev=22 cho=18
+o3 l16 q6 v94
+# Syncopated 16th-note funk clavinet pocket
+(
+  d16 r16 d16 f16 g16 r16 a16 r16 >c16< a16 g16 f16 d16 r16 c16 d16 |
+  g16 r16 g16 b16 >d16< r16 e16 r16 f16 e16 d16 b16 g16 r16 f16 g16
+)*4
+# B section
+(
+  bb16 r16 bb16 >d16 f16 r16 a16 r16 f16 d16< bb16 r16 a16 bb16 >c16 d16< |
+  a16 r16 a16 >c#16 g16 r16 >c16< r16 g16 e16 c#16 r16 g16 a16 >c16< g16 |
+  d16 r16 d16 f16 g16 r16 a16 r16 >c16< a16 g16 f16 d16 r16 c16 d16 |
+  g16 r16 g16 b16 >d16< r16 e16 r16 f16 r16 e16 r16 d8 r8
+)*2
+
+track RhodesEP ch=1 program=4 vol=88 pan=76 rev=36 cho=34
+o4 l8 q7 v86
+# Warm FM Electric Piano comping
+(
+  [d f a >c e<]4. [d f a >c e<]8 r4 [d f a >c<]4 |
+  r8 [f a b >e<]8 r4 [f a b >e<]4. r8
+)*4
+# B section
+(
+  [d f a >c<]2. [d f a >c<]4 |
+  [c# g >c e<]2. [c# g >c<]4 |
+  [d f a >c e<]4. [d f a >c e<]8 r4 [d f a >c<]4 |
+  [f a b >e<]4 r8 [f a b >e<]8 r4 [f a b >d<]4
+)*2
+
+track HammondOrgan ch=2 program=16 vol=78 pan=86 rev=40 cho=26
+o4 l2 q8 v80
+# Soulful drawbar organ pads
+(
+  [f a >c<]2 [f a >c<]2 |
+  [f b >e<]2 [f b >d<]2
+)*4
+(
+  [d f a]1 |
+  [c# g >c<]1 |
+  [f a >c<]1 |
+  [f b >e<]2 [f b >d<]2
+)*2
+
+track SlapBass ch=3 program=36 vol=106 pan=64 rev=16
+o2 l16 q6 v104
+# Punchy slap & pop bass groove
+(
+  d8 r16 d16 >d16< r16 c16 r16 d8 r16 a16 >c16< a16 g16 f16 |
+  g8 r16 g16 >g16< r16 f16 r16 g8 r16 d16 f16 g16 a16 b16
+)*4
+(
+  bb8 r16 bb16 >bb16< r16 a16 r16 bb8 r16 f16 a16 bb16 >c16 d16< |
+  a8 r16 a16 >a16< r16 g16 r16 a8 r16 e16 g16 a16 >c16< g16 |
+  d8 r16 d16 >d16< r16 c16 r16 d8 r16 a16 >c16< a16 g16 f16 |
+  g8 r16 g16 >d16< r16 g16 r16 a8 g8 f8 e8
+)*2
+
+track BrassSection ch=4 program=61 vol=88 pan=44 rev=34
+o4 l8 q6 v96
+# Tight horn section stabs
+(
+  [f a >d<]8 r8 r4 r8 [g b >e<]8 [f a >d<]8 r8 |
+  r4 [f b >e<]8 r8 r4 [e a >d<]8 [f b >e<]8
+)*4
+(
+  [f a >d<]4. [f a >d<]8 r2 |
+  [g >c e<]4. [g >c e<]8 r2 |
+  [f a >d<]8 r8 r8 [e g >c<]8 r4 [f a >d<]4 |
+  r4 [f b >e<]8 [f b >e<]8 r4 [f b >e<]4
+)*2
+
+track AltoSax ch=5 program=65 vol=96 pan=60 rev=42
+o5 l8 q8 v94
+# Soulful funk-fusion sax lead
+r4 d8 f8 g8 a8 >c8< a8 |
+b4. a8 g4 f8 d8 |
+r8 d8 f8 g8 a8 >c8 d8 c8< |
+b8 a8 g8 f8 e4 d4 |
+r4 a8 >c8 d8 c8< a8 g8 |
+b4. a8 g8 f8 d4 |
+f8 g8 a8 >c8 d4 c8< a8 |
+g2 r2 |
+# B section solo
+>d4. c8< bb8 a8 f8 d8 |
+e4. g8 >c8< bb8 a8 g8 |
+f8 g8 a8 >c8 d8 c8< a8 f8 |
+g4. b8 >d4< b4 |
+>f4. d8 c8< bb8 a8 f8 |
+g8 a8 >c8 e8< g4 e4 |
+d8 f8 a8 >c8 d4 c8< a8 |
+g4 f8 e8 d2
+
+track FunkDrums ch=9 vol=98 pan=64 rev=24
+l16 v96
+# 16 bars tight funk pocket with hi-hat accents, ghost snare, clap, cowbell & crash
+(
+  [36,42]16 42:16 42:16 36:16 [38,42]16 42:16 42:16 38:16 42:16 36:16 [36,46]16 42:16 [38,39,42]16 42:16 56:16 42:16 |
+  [36,42]16 42:16 36:16 42:16 [38,42]16 42:16 56:16 42:16 36:16 42:16 [36,42]16 42:16 [38,39,46]16 42:16 38:16 42:16
+)*7
+[36,49]16 42:16 42:16 36:16 [38,42]16 42:16 42:16 38:16 42:16 36:16 [36,46]16 42:16 [38,39,42]16 42:16 56:16 42:16 |
+[36,42]16 42:16 36:16 42:16 [38,42]16 42:16 50:16 47:16 45:16 45:16 38:16 38:16 [36,38,49]4

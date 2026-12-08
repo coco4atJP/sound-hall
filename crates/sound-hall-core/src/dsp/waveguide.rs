@@ -710,6 +710,7 @@ pub struct WindBoreModel {
     refl_lp: OnePoleLp,
     tilt_lp1: OnePoleLp,
     tilt_lp2: OnePoleLp,
+    even_lp: OnePoleLp,
     breath_lp: OnePoleLp,
     dc_blocker: DcBlocker,
     formants: Option<FormantBank>,
@@ -756,6 +757,7 @@ impl WindBoreModel {
             refl_lp: OnePoleLp::new(),
             tilt_lp1: OnePoleLp::new(),
             tilt_lp2: OnePoleLp::new(),
+            even_lp: OnePoleLp::new(),
             breath_lp: OnePoleLp::new(),
             dc_blocker: DcBlocker::with_cutoff(15.0, sr),
             formants,
@@ -875,7 +877,11 @@ impl WindBoreModel {
             0.0
         };
 
-        let even = self.tilt_lp2.process_pole(even_part, tilt_pole) * drive_amp * 1.8;
+        let even = if self.cylindrical_odd {
+            self.even_lp.process_pole(even_part, tilt_pole) * drive_amp * 1.8
+        } else {
+            0.0
+        };
         let clean = self.dc_blocker.process(out + lip_buzz + even);
         let voiced = self.voicing_body.process(clean);
         let y = if let Some(ref mut fmt) = self.formants {

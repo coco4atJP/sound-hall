@@ -265,13 +265,21 @@ impl SoundHallEngine {
             return;
         }
 
-        // Same (channel, note) again: a piano hammer re-strikes its still-ringing strings;
-        // other instruments fade the old voice out under the new one.
+        let (ch_bank, ch_program, ch_reverb, ch_chorus) = {
+            let ch = &self.channels[ch_idx];
+            (ch.bank_msb, ch.program, ch.reverb_send, ch.chorus_send)
+        };
+
+        // Same (channel, note) again: a piano hammer re-strikes its still-ringing strings
+        // only when the channel is still on the same piano program; other instruments fade
+        // the old voice out under the new one.
         let mut restruck = false;
         for v in &mut self.voices {
             if v.channel == ch_idx as u8 && v.note == note && !v.is_finished() && !v.stealing {
-                if v.is_piano() && !restruck {
+                if v.is_piano() && v.bank == ch_bank && v.program == ch_program && !restruck {
                     v.age = age;
+                    v.reverb_send = ch_reverb;
+                    v.chorus_send = ch_chorus;
                     v.restrike(velocity);
                     restruck = true;
                 } else {

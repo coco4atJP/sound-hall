@@ -155,6 +155,8 @@ fn body_kind(preset: &PresetMetadata) -> Option<(BodyKind, f32)> {
 pub struct Voice {
     pub channel: u8,
     pub note: u8,
+    pub bank: u8,
+    pub program: u8,
     pub velocity: f32,
     pub base_hz: f32,
     pub gain: f32,
@@ -435,6 +437,8 @@ impl Voice {
         Self {
             channel,
             note,
+            bank: preset.bank,
+            program: preset.program,
             velocity,
             base_hz,
             gain: preset.gain * vel_gain,
@@ -466,12 +470,16 @@ impl Voice {
                 primary,
                 secondary,
                 released,
+                release_timer,
                 ..
             } => {
-                *released = true;
-                primary.release();
-                if let Some(sec) = secondary {
-                    sec.release();
+                if !*released {
+                    *released = true;
+                    *release_timer = 0.0;
+                    primary.release();
+                    if let Some(sec) = secondary {
+                        sec.release();
+                    }
                 }
             }
             EngineRuntime::Hammered { note, .. } => note.release(),

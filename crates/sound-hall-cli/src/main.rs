@@ -1,10 +1,12 @@
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, Command};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sound_hall_core::{
     all_bank_presets, all_drums, find_preset, get_demo, list_demos, parse_demo, parse_score,
@@ -150,7 +152,10 @@ fn write_wav_file(
         File::create(path).map_err(|e| format!("failed to create {}: {e}", path.display()))?;
     let mut writer = BufWriter::new(file);
     write_wav_i16(&mut writer, sample_rate, 2, samples, normalize)
-        .map_err(|e| format!("failed to write WAV {}: {e}", path.display()))
+        .map_err(|e| format!("failed to write WAV {}: {e}", path.display()))?;
+    writer
+        .flush()
+        .map_err(|e| format!("failed to flush WAV {}: {e}", path.display()))
 }
 
 fn create_exclusive_temp_wav() -> Result<(PathBuf, File), String> {
@@ -178,7 +183,9 @@ fn play_samples(sample_rate: u32, samples: &[f32], normalize: bool) -> Result<()
     let (tmp, file) = create_exclusive_temp_wav()?;
     {
         let mut writer = BufWriter::new(file);
-        if let Err(e) = write_wav_i16(&mut writer, sample_rate, 2, samples, normalize) {
+        if let Err(e) = write_wav_i16(&mut writer, sample_rate, 2, samples, normalize)
+            .and_then(|()| writer.flush())
+        {
             let _ = fs::remove_file(&tmp);
             return Err(format!("failed to write temp WAV {}: {e}", tmp.display()));
         }
@@ -859,65 +866,119 @@ fn cmd_serve(args: &[String]) {
         ));
     }
 
+    let canon_web_dir = Arc::new(
+        fs::canonicalize(&web_dir)
+            .unwrap_or_else(|e| die(&format!("failed to resolve '{}': {e}", web_dir.display()))),
+    );
+
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr)
         .unwrap_or_else(|e| die(&format!("failed to bind http://{addr}: {e}")));
 
     println!("SoundHall Visual Web Studio running at http://{addr}");
-    println!("Serving directory: {}", web_dir.display());
+    println!("Serving directory: {}", canon_web_dir.display());
     println!("Press Ctrl+C to stop.");
 
     for stream in listener.incoming().flatten() {
-        let mut reader = BufReader::new(&stream);
-        let mut request_line = String::new();
-        if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
-            continue;
-        }
-        // Drain remaining request headers
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
-                break;
-            }
-        }
+        let root = Arc::clone(&canon_web_dir);
+        thread::spawn(move || handle_http_connection(stream, &root));
+    }
+}
 
-        let parts: Vec<&str> = request_line.split_whitespace().collect();
-        let raw_path = parts.get(1).copied().unwrap_or("/");
-        let clean_path = raw_path.split('?').next().unwrap_or("/");
-        let rel_str = clean_path.trim_start_matches('/');
-        let rel_path = if rel_str.is_empty() {
-            Path::new("index.html")
-        } else {
-            Path::new(rel_str)
+fn handle_http_connection(mut stream: TcpStream, canon_web_dir: &Path) {
+    const MAX_LINE_BYTES: u64 = 8 * 1024;
+    const MAX_HEADERS: usize = 64;
+
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let mut reader = BufReader::new(&stream);
+    let mut request_line = String::new();
+    let Ok(n) = (&mut reader)
+        .take(MAX_LINE_BYTES)
+        .read_line(&mut request_line)
+    else {
+        return;
+    };
+    if n == 0 || !request_line.ends_with('\n') {
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request",
+        );
+        return;
+    }
+
+    // Drain remaining request headers with strict line/count caps.
+    for _ in 0..MAX_HEADERS {
+        let mut line = String::new();
+        let Ok(read_n) = (&mut reader).take(MAX_LINE_BYTES).read_line(&mut line) else {
+            return;
         };
-
-        // Reject path traversal components
-        if rel_path.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        }) {
-            let _ = (&stream)
-                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden");
-            continue;
+        if read_n == 0 || line.trim().is_empty() {
+            break;
         }
+    }
 
-        let full_path = web_dir.join(rel_path);
-        match fs::read(&full_path) {
-            Ok(body) => {
-                let mime = content_type_for(&full_path);
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = (&stream).write_all(header.as_bytes());
-                let _ = (&stream).write_all(&body);
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    let method = parts.first().copied().unwrap_or("");
+    if method != "GET" && method != "HEAD" {
+        let _ = stream.write_all(
+            b"HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 18\r\nConnection: close\r\n\r\nMethod Not Allowed",
+        );
+        return;
+    }
+
+    let raw_path = parts.get(1).copied().unwrap_or("/");
+    let clean_path = raw_path.split('?').next().unwrap_or("/");
+    let rel_str = clean_path.trim_start_matches('/');
+    let rel_path = if rel_str.is_empty() {
+        Path::new("index.html")
+    } else {
+        Path::new(rel_str)
+    };
+
+    // Reject path traversal components before touching the filesystem.
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        let _ = stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
+        );
+        return;
+    }
+
+    let candidate = canon_web_dir.join(rel_path);
+    let Ok(canonical) = fs::canonicalize(&candidate) else {
+        let _ = stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found",
+        );
+        return;
+    };
+    if !canonical.starts_with(canon_web_dir) || !canonical.is_file() {
+        let _ = stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
+        );
+        return;
+    }
+
+    match fs::read(&canonical) {
+        Ok(body) => {
+            let mime = content_type_for(&canonical);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            if method == "GET" {
+                let _ = stream.write_all(&body);
             }
-            Err(_) => {
-                let _ = (&stream)
-                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found");
-            }
+        }
+        Err(_) => {
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found",
+            );
         }
     }
 }

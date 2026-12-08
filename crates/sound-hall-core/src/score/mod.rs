@@ -40,7 +40,7 @@ struct TrackState {
     default_beats: f64,
     velocity: u8,
     gate: f64,
-    beat_pos: f64,
+    time_sec: f64,
 }
 
 impl TrackState {
@@ -52,7 +52,7 @@ impl TrackState {
             default_beats: 1.0, // quarter note
             velocity: 96,
             gate: 7.0 / 8.0,
-            beat_pos: 0.0,
+            time_sec: 0.0,
         }
     }
 }
@@ -490,8 +490,8 @@ pub fn parse_score(source: &str) -> Result<MidiSong, ScoreError> {
                 let len_suffix = &tok[close_idx + 1..];
                 let beats = parse_length_suffix(len_suffix, tr.default_beats)
                     .map_err(|e| ScoreError::new(line_no, e))?;
-                let on_sec = tr.beat_pos * sec_per_beat;
-                let off_sec = (tr.beat_pos + beats * tr.gate) * sec_per_beat;
+                let on_sec = tr.time_sec;
+                let off_sec = tr.time_sec + beats * tr.gate * sec_per_beat;
 
                 for part in inner.split(|c: char| c.is_whitespace() || c == ',') {
                     let mut p = part.trim();
@@ -540,7 +540,7 @@ pub fn parse_score(source: &str) -> Result<MidiSong, ScoreError> {
                         });
                     }
                 }
-                tr.beat_pos += beats;
+                tr.time_sec += beats * sec_per_beat;
                 continue;
             }
 
@@ -571,7 +571,7 @@ pub fn parse_score(source: &str) -> Result<MidiSong, ScoreError> {
             if let Some(rest) = t_low.strip_prefix('r') {
                 let beats = parse_length_suffix(rest, tr.default_beats)
                     .map_err(|e| ScoreError::new(line_no, e))?;
-                tr.beat_pos += beats;
+                tr.time_sec += beats * sec_per_beat;
                 continue;
             }
 
@@ -579,8 +579,8 @@ pub fn parse_score(source: &str) -> Result<MidiSong, ScoreError> {
                 parse_pitch(&tok, tr.octave).map_err(|e| ScoreError::new(line_no, e))?;
             let beats = parse_length_suffix(suffix, tr.default_beats)
                 .map_err(|e| ScoreError::new(line_no, e))?;
-            let on_sec = tr.beat_pos * sec_per_beat;
-            let off_sec = (tr.beat_pos + beats * tr.gate) * sec_per_beat;
+            let on_sec = tr.time_sec;
+            let off_sec = tr.time_sec + beats * tr.gate * sec_per_beat;
 
             events.push(TimedEvent {
                 time_sec: on_sec,
@@ -599,7 +599,7 @@ pub fn parse_score(source: &str) -> Result<MidiSong, ScoreError> {
                     },
                 });
             }
-            tr.beat_pos += beats;
+            tr.time_sec += beats * sec_per_beat;
         }
     }
 

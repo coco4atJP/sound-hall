@@ -24,7 +24,7 @@ pub struct SpectralProfile {
 
 /// Position of `x` on an ascending grid: lower index and weight of the upper neighbour.
 fn locate(grid: &[f32], x: f32) -> (usize, f32) {
-    if grid.len() < 2 || x <= grid[0] {
+    if grid.len() < 2 || !x.is_finite() || x <= grid[0] {
         return (0, 0.0);
     }
     let last = grid.len() - 1;

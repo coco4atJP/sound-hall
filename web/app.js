@@ -515,11 +515,12 @@ function syncSliderCss(slider, ariaText) {
   }
 }
 
-class SoundHallStudioApp {
+export class SoundHallStudioApp {
   constructor() {
     this.wasmBytes = null;
     this.synth = null;
     this.audioCtx = null;
+    this.audioInitPromise = null;
     this.analyser = null;
     this.scriptNode = null;
 
@@ -627,17 +628,42 @@ class SoundHallStudioApp {
     this.elScoreTextarea.value = DEMO_SCORES[0];
   }
 
-  async preloadWasm() {
-    try {
+  async createSynth(sampleRate) {
+    let bytes = this.wasmBytes;
+    if (!bytes) {
       const res = await fetch("./sound_hall_wasm.wasm");
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      this.wasmBytes = await res.arrayBuffer();
-      // Instantiate an offline-capable WASM studio @ 44100 Hz immediately for score validation/WAV export
-      this.synth = await SoundHallWasm.instantiate(this.wasmBytes, 44100, 64);
-      this.synth.loadDemo(0);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} loading sound_hall_wasm.wasm`);
+      }
+      bytes = await res.arrayBuffer();
+    }
+    try {
+      const synth = await SoundHallWasm.instantiate(bytes, sampleRate, 64);
+      // Cache only bytes that successfully instantiated. A late preload must not
+      // replace the cache populated by a newer successful initialization.
+      this.wasmBytes ??= bytes;
+      return synth;
+    } catch (err) {
+      if (this.wasmBytes === bytes) this.wasmBytes = null;
+      throw err;
+    }
+  }
+
+  async preloadWasm() {
+    if (this.synth || this.audioCtx) return;
+    let offlineSynth;
+    try {
+      offlineSynth = await this.createSynth(44100);
+      // The live synth (or another completed preload) may have won the race.
+      if (this.synth || this.audioCtx) return;
+      offlineSynth.loadDemo(0);
+      this.synth = offlineSynth;
+      offlineSynth = null;
       this.updateTimelineReadout();
     } catch (err) {
-      this.elStatusEngine.textContent = `WASM Error: ${err.message}`;
+      if (!this.audioCtx) this.elStatusEngine.textContent = `WASM Error: ${err.message}`;
+    } finally {
+      offlineSynth?.dispose();
     }
   }
 
@@ -655,58 +681,66 @@ class SoundHallStudioApp {
     this.audioInitPromise = (async () => {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       const ctx = new AudioCtx({ latencyHint: "interactive" });
-      const sr = ctx.sampleRate;
+      let nextSynth;
+      let analyser;
+      let scriptNode;
+      try {
+        const sr = ctx.sampleRate;
+        nextSynth = await this.createSynth(sr);
+        this.applySelectedPreset(nextSynth);
+        nextSynth.setMasterGain(Number(this.sliderVolume.value) / 100);
+        nextSynth.setReverbMix(Number(this.sliderReverb.value) / 100);
+        nextSynth.setChorusMix(Number(this.sliderChorus.value) / 100);
+        const score = this.elScoreTextarea.value;
+        if (score.trim()) nextSynth.loadScore(score);
 
-      if (!this.wasmBytes) {
-        const res = await fetch("./sound_hall_wasm.wasm");
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status} loading sound_hall_wasm.wasm`);
+        analyser = ctx.createAnalyser();
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0.78;
+        const timeDomainBuf = new Float32Array(analyser.fftSize);
+        const freqDomainBuf = new Uint8Array(analyser.frequencyBinCount);
+
+        scriptNode = ctx.createScriptProcessor(512, 0, 2);
+        scriptNode.onaudioprocess = (ev) => {
+          const outL = ev.outputBuffer.getChannelData(0);
+          const outR = ev.outputBuffer.getChannelData(1);
+          nextSynth.renderPlanar(outL, outR);
+        };
+
+        scriptNode.connect(analyser);
+        analyser.connect(ctx.destination);
+        await ctx.resume();
+
+        // Publish the live graph only after it works. Until then, keep the
+        // offline synth available for score validation and WAV export.
+        const oldSynth = this.synth;
+        this.synth = nextSynth;
+        this.audioCtx = ctx;
+        this.analyser = analyser;
+        this.scriptNode = scriptNode;
+        this.timeDomainBuf = timeDomainBuf;
+        this.freqDomainBuf = freqDomainBuf;
+        oldSynth?.dispose();
+
+        this.elStatusEngine.textContent = `Running (${(sr / 1000).toFixed(1)} kHz)`;
+        this.elStatusEngine.className = "pill-value status-running";
+        return nextSynth;
+      } catch (err) {
+        if (this.audioCtx !== ctx) {
+          if (scriptNode) scriptNode.onaudioprocess = null;
+          try {
+            scriptNode?.disconnect();
+            analyser?.disconnect();
+            nextSynth?.dispose();
+          } finally {
+            if (ctx.state !== "closed") {
+              // Preserve the original startup error if the browser also rejects close().
+              await ctx.close().catch(() => {});
+            }
+          }
         }
-        this.wasmBytes = await res.arrayBuffer();
+        throw err;
       }
-
-      // Re-instantiate at the exact AudioContext hardware sampleRate
-      const prevScore = this.elScoreTextarea.value;
-      const nextSynth = await SoundHallWasm.instantiate(this.wasmBytes, sr, 64);
-      const oldSynth = this.synth;
-      this.synth = nextSynth;
-      if (oldSynth) {
-        oldSynth.dispose();
-      }
-      this.applySelectedPreset();
-      this.synth.setMasterGain(Number(this.sliderVolume.value) / 100);
-      this.synth.setReverbMix(Number(this.sliderReverb.value) / 100);
-      this.synth.setChorusMix(Number(this.sliderChorus.value) / 100);
-      if (prevScore.trim()) {
-        this.synth.loadScore(prevScore);
-      }
-
-      this.analyser = ctx.createAnalyser();
-      this.analyser.fftSize = 2048;
-      this.analyser.smoothingTimeConstant = 0.78;
-      this.timeDomainBuf = new Float32Array(this.analyser.fftSize);
-      this.freqDomainBuf = new Uint8Array(this.analyser.frequencyBinCount);
-
-      this.scriptNode = ctx.createScriptProcessor(512, 0, 2);
-      this.scriptNode.onaudioprocess = (ev) => {
-        const outL = ev.outputBuffer.getChannelData(0);
-        const outR = ev.outputBuffer.getChannelData(1);
-        if (this.synth) {
-          this.synth.renderPlanar(outL, outR);
-        } else {
-          outL.fill(0);
-          outR.fill(0);
-        }
-      };
-
-      this.scriptNode.connect(this.analyser);
-      this.analyser.connect(ctx.destination);
-      this.audioCtx = ctx;
-      await this.audioCtx.resume();
-
-      this.elStatusEngine.textContent = `Running (${(sr / 1000).toFixed(1)} kHz)`;
-      this.elStatusEngine.className = "pill-value status-running";
-      return this.synth;
     })();
 
     try {
@@ -817,10 +851,8 @@ class SoundHallStudioApp {
   }
 
   /** Sends Bank Select + Program Change for the selected instrument on channel 1. */
-  applySelectedPreset() {
-    if (this.synth) {
-      this.synth.bankProgramChange(0, this.selectedBank, this.selectedProgram);
-    }
+  applySelectedPreset(synth = this.synth) {
+    synth?.bankProgramChange(0, this.selectedBank, this.selectedProgram);
   }
 
   selectedPreset() {

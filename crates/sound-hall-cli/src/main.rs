@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sound_hall_core::{
     all_bank_presets, all_drums, find_preset, get_demo, list_demos, parse_demo, parse_score,
     parse_smf, search_presets, write_wav_i16, MidiEvent, MidiSequencer, MidiSong, SoundHallEngine,
-    TimedEvent, WAGAKKI_BANK,
+    TimedEvent, JAZZ_BANK, ORCHESTRA_BANK, WAGAKKI_BANK,
 };
 
 fn print_help() {
@@ -22,8 +22,8 @@ USAGE:
   sound-hall <COMMAND> [OPTIONS]
 
 COMMANDS:
-  list [--family <name>] [--search <query>] [--bank <0|1>] [--wagakki] [--drums]
-      GM全128楽器＋和楽器バンク（Bank 1, 23音色）または47ドラムキットを一覧表示
+  list [--family <name>] [--search <query>] [--bank <0|1|2|3>] [--wagakki] [--orchestra] [--jazz] [--drums]
+      GM全128楽器＋和楽器(Bank 1)・オーケストラ(Bank 2)・ジャズ(Bank 3)バンク、または47ドラムキットを一覧表示
   info <program_or_name>
       指定した楽器の合成エンジン・音響パラメータ・音域詳細を表示
   note <program_or_name> [pitch=60] [--duration 1.5] [--velocity 100] [--out path.wav] [--play]
@@ -254,6 +254,8 @@ fn cmd_list(args: &[String]) {
                 bank_filter = Some(parse_u32_arg(args, i, "--bank", 0, 127) as u8);
             }
             "--wagakki" | "-w" => bank_filter = Some(WAGAKKI_BANK),
+            "--orchestra" | "-O" => bank_filter = Some(ORCHESTRA_BANK),
+            "--jazz" | "-j" => bank_filter = Some(JAZZ_BANK),
             other => die(&format!("unknown option for list: {other}")),
         }
         i += 1;
@@ -306,10 +308,11 @@ fn cmd_list(args: &[String]) {
                 continue;
             }
         }
-        let family = if p.bank == WAGAKKI_BANK {
-            format!("和楽器 / {}", p.family.name_en())
-        } else {
-            p.family.name_en().to_string()
+        let family = match p.bank {
+            WAGAKKI_BANK => format!("和楽器 / {}", p.family.name_en()),
+            ORCHESTRA_BANK => format!("オーケストラ / {}", p.family.name_en()),
+            JAZZ_BANK => format!("ジャズ / {}", p.family.name_en()),
+            _ => p.family.name_en().to_string(),
         };
         println!(
             "{:<8} {:<30} {:<32} {}",
@@ -321,7 +324,7 @@ fn cmd_list(args: &[String]) {
         count += 1;
     }
     println!(
-        "\nTotal: {count} instruments (Bank 0 = General MIDI, Bank 1 = 和楽器; `--drums` for 47 GM percussion voices)"
+        "\nTotal: {count} instruments (Bank 0 = GM, Bank 1 = 和楽器, Bank 2 = オーケストラ, Bank 3 = ジャズ; `--drums` for 47 GM percussion voices)"
     );
 }
 
@@ -332,13 +335,20 @@ fn cmd_info(args: &[String]) {
     let p =
         find_preset(query).unwrap_or_else(|| die(&format!("instrument not found for '{query}'")));
 
-    if p.bank == WAGAKKI_BANK {
-        println!(
+    match p.bank {
+        WAGAKKI_BANK => println!(
             "Program     : {} (和楽器 Bank {} #{} — CC0={} + Program {})",
             p.name_en, p.bank, p.program, p.bank, p.program
-        );
-    } else {
-        println!("Program     : {} (GM #{})", p.name_en, p.program);
+        ),
+        ORCHESTRA_BANK => println!(
+            "Program     : {} (オーケストラ Bank {} #{} — CC0={} + Program {})",
+            p.name_en, p.bank, p.program, p.bank, p.program
+        ),
+        JAZZ_BANK => println!(
+            "Program     : {} (ジャズ Bank {} #{} — CC0={} + Program {})",
+            p.name_en, p.bank, p.program, p.bank, p.program
+        ),
+        _ => println!("Program     : {} (GM #{})", p.name_en, p.program),
     }
     println!("日本語名    : {}", p.name_ja);
     println!(

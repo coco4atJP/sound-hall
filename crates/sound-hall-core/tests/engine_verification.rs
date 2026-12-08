@@ -1208,3 +1208,105 @@ fn smf_parser_stays_in_sync_across_system_common_messages() {
     assert_eq!(note_ons, 1);
     assert_eq!(note_offs, 1);
 }
+
+#[test]
+fn verify_orchestra_and_jazz_banks_select_and_voices() {
+    use sound_hall_core::{
+        bank_presets, jazz_presets, orchestra_presets, JAZZ_BANK, ORCHESTRA_BANK,
+    };
+    let sr = 44100.0_f32;
+
+    let gm_median = {
+        let mut v: Vec<f32> = [0u8, 24, 40, 56, 73, 116]
+            .iter()
+            .map(|&p| short_term_db(&render_dry_note(p, representative_pitch(p), 100, 0.6)))
+            .collect();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+
+    for (label, bank, list) in [
+        (
+            "オーケストラ",
+            ORCHESTRA_BANK,
+            orchestra_presets().as_slice(),
+        ),
+        ("ジャズ", JAZZ_BANK, jazz_presets().as_slice()),
+    ] {
+        assert_eq!(bank_presets(bank).len(), list.len());
+        for preset in list {
+            let (lo, hi) = preset.pitch_range;
+            let note = ((lo as u16 + hi as u16) / 2) as u8;
+            let mut engine = SoundHallEngine::new(sr);
+            engine.set_reverb_mix(0.0);
+            engine.set_chorus_mix(0.0);
+            engine.select_bank_program(0, bank, preset.program);
+            engine.note_on(0, note, 100);
+            let mut buf = vec![0.0_f32; (0.6 * sr) as usize * 2];
+            engine.render_stereo(&mut buf);
+            assert!(
+                buf.iter().all(|s| s.is_finite()),
+                "{label} #{} ({}) produced NaN/Inf",
+                preset.program,
+                preset.name_en
+            );
+            assert!(
+                peak(&buf) <= 1.0001,
+                "{label} #{} ({}) clipped: peak={}",
+                preset.program,
+                preset.name_en,
+                peak(&buf)
+            );
+            let level = short_term_db(&buf);
+            assert!(
+                (level - gm_median).abs() < 6.0,
+                "{label} #{} ({}) is {:+.1} dB from the GM median",
+                preset.program,
+                preset.name_en,
+                level - gm_median
+            );
+        }
+    }
+
+    // Verify showcase scores for Bank 2 and Bank 3 parse and render cleanly
+    for path in [
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/symphonic_overture.shs"
+        ),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/midnight_jazz_club.shs"
+        ),
+    ] {
+        let content = std::fs::read_to_string(path).expect("showcase score readable");
+        let song = parse_score(&content).expect("showcase score parses");
+        assert!(song.duration_secs > 5.0 && !song.events.is_empty());
+        let mut engine = SoundHallEngine::new(22050.0);
+        let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 0.4);
+        assert!(samples.iter().all(|s| s.is_finite()));
+        assert!(rms(&samples) > 0.01);
+    }
+}
+
+#[test]
+fn midnight_jazz_piano_ends_in_its_written_register() {
+    use sound_hall_core::MidiEvent;
+
+    let song = parse_score(include_str!("../../../examples/midnight_jazz_club.shs"))
+        .expect("showcase score parses");
+    let piano_notes: Vec<u8> = song
+        .events
+        .iter()
+        .filter_map(|timed| match timed.event {
+            MidiEvent::NoteOn {
+                channel: 2, note, ..
+            } => Some(note),
+            _ => None,
+        })
+        .collect();
+
+    // The three C7 chords must not lower the track's octave.
+    assert!(piano_notes.iter().all(|note| (48..=65).contains(note)));
+    assert!(piano_notes.ends_with(&[53, 57, 60, 64]));
+}

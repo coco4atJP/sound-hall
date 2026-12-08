@@ -147,6 +147,19 @@ fn body_kind(preset: &PresetMetadata) -> Option<(BodyKind, f32)> {
             4 => Some((Board(1.1), 0.85)),
             _ => None,
         },
+        (SynthEngineKind::PluckedString(_), 2, prog) => match prog {
+            20 => Some((Bowed(0.37), 0.85)), // Cello Pizzicato
+            21 => Some((Bowed(0.22), 0.85)), // Contrabass Pizzicato
+            _ => None,
+        },
+        (SynthEngineKind::PluckedString(_), 3, prog) => match prog {
+            5 => Some((Guitar(1.1), 0.55)), // Hollowbody Jazz Guitar (semi-acoustic)
+            6 => Some((Guitar(1.15), 0.88)), // Gypsy Jazz Guitar (Selmer-Maccaferri)
+            7 => Some((Guitar(1.0), 0.85)), // Bossa Nova Nylon Guitar
+            8 => Some((Bowed(0.24), 0.82)), // Walking Upright Bass
+            9 => Some((Bowed(0.24), 0.75)), // Slap Upright Bass
+            _ => None,
+        },
         _ => None,
     }
 }

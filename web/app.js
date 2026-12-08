@@ -176,13 +176,81 @@ const WAGAKKI_PRESETS = [
   [22, "Suzu (Shrine Bells)", "鈴", "Chromatic Percussion", "ModalPercussion", 38, 0, 88],
 ];
 
-/** Unified instrument catalog across banks (0 = General MIDI, 1 = 和楽器). */
+/** SoundHall オーケストラ Bank (Bank Select MSB 2): [prog, en, ja, family, engine, rev, cho, previewNote] */
+const ORCHESTRA_BANK = 2;
+const ORCHESTRA_PRESETS = [
+  [0, "Alto Flute", "アルト・フルート", "Pipe", "WindBore", 42, 4, 73],
+  [1, "Bass Flute", "バス・フルート", "Pipe", "WindBore", 44, 4, 66],
+  [2, "Oboe d'Amore", "オーボエ・ダモーレ", "Reed", "WindBore", 38, 0, 70],
+  [3, "Eb Clarinet", "E♭クラリネット", "Reed", "WindBore", 34, 3, 75],
+  [4, "Bass Clarinet", "バス・クラリネット", "Reed", "WindBore", 34, 4, 55],
+  [5, "Contrabassoon", "コントラファゴット", "Reed", "WindBore", 32, 0, 40],
+  [6, "Piccolo Trumpet", "ピッコロ・トランペット", "Brass", "WindBore", 34, 0, 81],
+  [7, "Cornet", "コルネット", "Brass", "WindBore", 32, 0, 71],
+  [8, "Bass Trombone", "バス・トロンボーン", "Brass", "WindBore", 32, 0, 49],
+  [9, "Euphonium", "ユーフォニアム", "Brass", "WindBore", 36, 4, 54],
+  [10, "Wagner Tuba", "ワーグナー・チューバ", "Brass", "WindBore", 42, 6, 53],
+  [11, "French Horn Section", "ホルン・セクション", "Brass", "FormantSubtractive", 46, 18, 55],
+  [12, "Orchestral Brass Fanfare", "オーケストラ・ブラス (ファンファーレ)", "Brass", "FormantSubtractive", 42, 22, 62],
+  [13, "Stopped Horn", "ストップド・ホルン (ゲシュトップフト)", "Brass", "WindBore", 38, 4, 59],
+  [14, "Violin Section", "ヴァイオリン・セクション", "Strings", "BowedString", 44, 20, 76],
+  [15, "Viola Section", "ヴィオラ・セクション", "Strings", "BowedString", 44, 20, 66],
+  [16, "Cello Section", "チェロ・セクション", "Strings", "BowedString", 44, 18, 56],
+  [17, "Contrabass Section", "コントラバス・セクション", "Strings", "BowedString", 40, 12, 42],
+  [18, "Spiccato Strings", "スピッカート・ストリングス", "Strings", "BowedString", 34, 16, 66],
+  [19, "Strings Con Sordino", "弱音器付きストリングス", "Strings", "BowedString", 48, 24, 66],
+  [20, "Cello Pizzicato", "チェロ・ピッツィカート", "Strings", "PluckedString", 34, 10, 56],
+  [21, "Contrabass Pizzicato", "コントラバス・ピッツィカート", "Strings", "PluckedString", 34, 6, 42],
+  [22, "Concert Bass Drum", "コンサート・バスドラム (グラン・カッサ)", "Percussive", "ModalPercussion", 44, 0, 36],
+  [23, "Concert Snare Drum", "コンサート・スネアドラム", "Percussive", "ModalPercussion", 34, 0, 62],
+  [24, "Tam-Tam (Orchestral Gong)", "タムタム (ドラ)", "Percussive", "ModalPercussion", 52, 0, 44],
+  [25, "Crotales (Antique Cymbals)", "クロタル (アンティーク・シンバル)", "Chromatic Percussion", "ModalPercussion", 48, 0, 90],
+  [26, "Orchestral Chimes", "オーケストラ・チャイム", "Chromatic Percussion", "ModalPercussion", 48, 0, 66],
+  [27, "Orchestral Triangle", "トライアングル", "Chromatic Percussion", "ModalPercussion", 46, 0, 92],
+];
+
+/** SoundHall ジャズ Bank (Bank Select MSB 3): [prog, en, ja, family, engine, rev, cho, previewNote] */
+const JAZZ_BANK = 3;
+const JAZZ_PRESETS = [
+  [0, "Jazz Grand Piano", "ジャズ・グランドピアノ", "Piano", "HammeredString", 24, 4, 64],
+  [1, "Wurlitzer 200A", "ウーリッツァー (Wurlitzer 200A)", "Piano", "Fm4Op", 22, 20, 62],
+  [2, "Rhodes Suitcase", "ローズ・スーツケース", "Piano", "Fm4Op", 30, 46, 65],
+  [3, "Jazz Organ (B3 888)", "ジャズ・オルガン (ハモンドB3)", "Organ", "AdditiveOrgan", 24, 28, 66],
+  [4, "Funky Clavinet", "クラビネット (ジャズ・ファンク)", "Piano", "PluckedString", 14, 8, 59],
+  [5, "Hollowbody Jazz Guitar", "フルアコ・ジャズギター", "Guitar", "PluckedString", 24, 10, 63],
+  [6, "Gypsy Jazz Guitar", "ジプシー・ジャズギター (マヌーシュ)", "Guitar", "PluckedString", 18, 0, 64],
+  [7, "Bossa Nova Nylon Guitar", "ボサノバ・ガットギター", "Guitar", "PluckedString", 22, 0, 63],
+  [8, "Walking Upright Bass", "ウッドベース (ウォーキング)", "Bass", "PluckedString", 16, 0, 47],
+  [9, "Slap Upright Bass", "スラップ・ウッドベース", "Bass", "PluckedString", 14, 0, 46],
+  [10, "Jazz Electric Bass", "ジャズ・エレクトリックベース", "Bass", "PluckedString", 14, 6, 47],
+  [11, "Flugelhorn", "フリューゲルホルン", "Brass", "WindBore", 34, 4, 67],
+  [12, "Harmon Mute Trumpet", "ハーマン・ミュート・トランペット", "Brass", "WindBore", 30, 0, 72],
+  [13, "Cup Mute Trumpet", "カップ・ミュート・トランペット", "Brass", "WindBore", 28, 0, 72],
+  [14, "Plunger Mute Trombone", "プランジャー・ミュート・トロンボーン", "Brass", "WindBore", 28, 0, 56],
+  [15, "Valve Trombone", "バルブ・トロンボーン", "Brass", "WindBore", 26, 0, 56],
+  [16, "Big Band Brass Section", "ビッグバンド・ブラスセクション", "Brass", "FormantSubtractive", 30, 20, 62],
+  [17, "Subtone Tenor Sax", "サブトーン・テナーサックス", "Reed", "WindBore", 36, 6, 60],
+  [18, "Bebop Alto Sax", "ビバップ・アルトサックス", "Reed", "WindBore", 26, 4, 65],
+  [19, "Jazz Clarinet", "ジャズ・クラリネット", "Reed", "WindBore", 30, 4, 70],
+  [20, "Jazz Flute", "ジャズ・フルート", "Pipe", "WindBore", 32, 5, 78],
+  [21, "Chromatic Harmonica", "クロマチック・ハーモニカ", "Organ", "AdditiveOrgan", 32, 10, 72],
+  [22, "Jazz Vibraphone (Motor On)", "ジャズ・ヴィブラフォン (モーターON)", "Chromatic Percussion", "ModalPercussion", 34, 8, 71],
+  [23, "Jazz Vibraphone (Dry)", "ジャズ・ヴィブラフォン (ドライ)", "Chromatic Percussion", "ModalPercussion", 26, 0, 71],
+];
+
+/** Unified instrument catalog across banks (0 = General MIDI, 1 = 和楽器, 2 = オーケストラ, 3 = ジャズ). */
 const CATALOG = [
   ...GM_PRESETS.map(([prog, en, ja, fam, eng, rev, cho]) => ({
     bank: 0, prog, en, ja, fam, eng, rev, cho, preview: 60,
   })),
   ...WAGAKKI_PRESETS.map(([prog, en, ja, fam, eng, rev, cho, preview]) => ({
     bank: WAGAKKI_BANK, prog, en, ja, fam, eng, rev, cho, preview,
+  })),
+  ...ORCHESTRA_PRESETS.map(([prog, en, ja, fam, eng, rev, cho, preview]) => ({
+    bank: ORCHESTRA_BANK, prog, en, ja, fam, eng, rev, cho, preview,
+  })),
+  ...JAZZ_PRESETS.map(([prog, en, ja, fam, eng, rev, cho, preview]) => ({
+    bank: JAZZ_BANK, prog, en, ja, fam, eng, rev, cho, preview,
   })),
 ];
 
@@ -194,9 +262,10 @@ function findPreset(bank, prog) {
 }
 
 function presetLabel(p) {
-  return p.bank === 0
-    ? `#${String(p.prog).padStart(3, "0")}`
-    : `和${String(p.prog).padStart(2, "0")}`;
+  if (p.bank === WAGAKKI_BANK) return `和${String(p.prog).padStart(2, "0")}`;
+  if (p.bank === ORCHESTRA_BANK) return `Or${String(p.prog).padStart(2, "0")}`;
+  if (p.bank === JAZZ_BANK) return `Jz${String(p.prog).padStart(2, "0")}`;
+  return `#${String(p.prog).padStart(3, "0")}`;
 }
 
 /** Complete 47 General MIDI Standard Drum Kit Voices (Notes 35..81) */
@@ -469,8 +538,12 @@ r1 | r1 | r1 | v70 g4 r4 v112 g2 | r1 | r1 | r1 | v70 g4 r4 v116 g2`,
 ];
 
 const WAGAKKI_FAMILY = "和楽器";
+const ORCHESTRA_FAMILY = "オーケストラ";
+const JAZZ_FAMILY = "ジャズ";
 const FAMILIES = [
   "All",
+  ORCHESTRA_FAMILY,
+  JAZZ_FAMILY,
   WAGAKKI_FAMILY,
   "Piano",
   "Chromatic Percussion",
@@ -759,9 +832,13 @@ export class SoundHallStudioApp {
       btn.textContent =
         fam === "All"
           ? `All (${CATALOG.length})`
-          : fam === WAGAKKI_FAMILY
-            ? `${WAGAKKI_FAMILY} (${WAGAKKI_PRESETS.length})`
-            : fam;
+          : fam === ORCHESTRA_FAMILY
+            ? `${ORCHESTRA_FAMILY} (${ORCHESTRA_PRESETS.length})`
+            : fam === JAZZ_FAMILY
+              ? `${JAZZ_FAMILY} (${JAZZ_PRESETS.length})`
+              : fam === WAGAKKI_FAMILY
+                ? `${WAGAKKI_FAMILY} (${WAGAKKI_PRESETS.length})`
+                : fam;
       btn.addEventListener("click", () => {
         this.selectedFamily = fam;
         for (const c of this.elFamilyChips.children) {
@@ -778,6 +855,10 @@ export class SoundHallStudioApp {
     const filtered = CATALOG.filter((p) => {
       if (this.selectedFamily === WAGAKKI_FAMILY) {
         if (p.bank !== WAGAKKI_BANK) return false;
+      } else if (this.selectedFamily === ORCHESTRA_FAMILY) {
+        if (p.bank !== ORCHESTRA_BANK) return false;
+      } else if (this.selectedFamily === JAZZ_FAMILY) {
+        if (p.bank !== JAZZ_BANK) return false;
       } else if (this.selectedFamily !== "All" && p.fam !== this.selectedFamily) {
         return false;
       }
@@ -789,7 +870,9 @@ export class SoundHallStudioApp {
         p.ja.toLowerCase().includes(q) ||
         p.fam.toLowerCase().includes(q) ||
         p.eng.toLowerCase().includes(q) ||
-        (p.bank === WAGAKKI_BANK && (WAGAKKI_FAMILY.includes(q) || "wagakki".includes(q)))
+        (p.bank === WAGAKKI_BANK && (WAGAKKI_FAMILY.includes(q) || "wagakki".includes(q))) ||
+        (p.bank === ORCHESTRA_BANK && (ORCHESTRA_FAMILY.includes(q) || "orchestra".includes(q))) ||
+        (p.bank === JAZZ_BANK && (JAZZ_FAMILY.includes(q) || "jazz".includes(q)))
       );
     });
 
@@ -837,7 +920,14 @@ export class SoundHallStudioApp {
 
       const famSpan = document.createElement("span");
       famSpan.className = "badge-family";
-      famSpan.textContent = p.bank === WAGAKKI_BANK ? `${WAGAKKI_FAMILY} · ${p.fam}` : p.fam;
+      famSpan.textContent =
+        p.bank === WAGAKKI_BANK
+          ? `${WAGAKKI_FAMILY} · ${p.fam}`
+          : p.bank === ORCHESTRA_BANK
+            ? `${ORCHESTRA_FAMILY} · ${p.fam}`
+            : p.bank === JAZZ_BANK
+              ? `${JAZZ_FAMILY} · ${p.fam}`
+              : p.fam;
 
       badges.append(engSpan, famSpan);
       btn.append(main, badges);

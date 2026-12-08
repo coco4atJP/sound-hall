@@ -1,6 +1,8 @@
 pub mod bass_strings;
 pub mod brass_reed_pipe;
 pub mod drums;
+pub mod jazz;
+pub mod orchestra;
 pub mod organ_guitar;
 pub mod piano_chromatic;
 pub mod synth_ethnic_sfx;
@@ -12,6 +14,10 @@ use crate::synth::patch::PresetMetadata;
 use bass_strings::PRESETS_32_55;
 use brass_reed_pipe::PRESETS_56_79;
 use drums::GM_DRUMS;
+use jazz::JAZZ_PRESETS;
+pub use jazz::{JAZZ_BANK, JAZZ_COUNT};
+use orchestra::ORCHESTRA_PRESETS;
+pub use orchestra::{ORCHESTRA_BANK, ORCHESTRA_COUNT};
 use organ_guitar::PRESETS_16_31;
 use piano_chromatic::PRESETS_0_15;
 use synth_ethnic_sfx::PRESETS_80_127;
@@ -67,18 +73,34 @@ pub fn wagakki_presets() -> &'static [PresetMetadata; WAGAKKI_COUNT] {
     &WAGAKKI_PRESETS
 }
 
-/// Returns the presets of bank `bank` (0 = General MIDI, 1 = 和楽器; empty otherwise).
+/// Returns the オーケストラ (Orchestra) bank — Bank Select MSB 2.
+pub fn orchestra_presets() -> &'static [PresetMetadata; ORCHESTRA_COUNT] {
+    &ORCHESTRA_PRESETS
+}
+
+/// Returns the ジャズ (Jazz) bank — Bank Select MSB 3.
+pub fn jazz_presets() -> &'static [PresetMetadata; JAZZ_COUNT] {
+    &JAZZ_PRESETS
+}
+
+/// Returns the presets of bank `bank` (0 = General MIDI, 1 = 和楽器, 2 = オーケストラ, 3 = ジャズ; empty otherwise).
 pub fn bank_presets(bank: u8) -> &'static [PresetMetadata] {
     match bank {
         0 => &ALL_PRESETS,
         WAGAKKI_BANK => &WAGAKKI_PRESETS,
+        ORCHESTRA_BANK => &ORCHESTRA_PRESETS,
+        JAZZ_BANK => &JAZZ_PRESETS,
         _ => &[],
     }
 }
 
-/// Every preset of every bank: the 128 General MIDI programs followed by the 和楽器 bank.
+/// Every preset of every bank: GM (Bank 0), 和楽器 (Bank 1), オーケストラ (Bank 2), and ジャズ (Bank 3).
 pub fn all_bank_presets() -> impl Iterator<Item = &'static PresetMetadata> {
-    ALL_PRESETS.iter().chain(WAGAKKI_PRESETS.iter())
+    ALL_PRESETS
+        .iter()
+        .chain(WAGAKKI_PRESETS.iter())
+        .chain(ORCHESTRA_PRESETS.iter())
+        .chain(JAZZ_PRESETS.iter())
 }
 
 /// Bank-aware lookup (Bank Select MSB + Program Change). Programs that do not exist in the
@@ -113,12 +135,16 @@ pub fn find_preset(query: &str) -> Option<&'static PresetMetadata> {
 }
 
 /// Returns all presets (all banks) whose English/Japanese name or family matches `query`.
-/// `"wagakki"` / `"和楽器"` lists the whole 和楽器 bank.
+/// `"wagakki"` / `"和楽器"`, `"orchestra"` / `"オーケストラ"`, and `"jazz"` / `"ジャズ"`
+/// also match their respective banks.
 pub fn search_presets(query: &str) -> Vec<&'static PresetMetadata> {
     let q = query.trim();
     let q_lower = q.to_lowercase();
     let bank_match = |p: &PresetMetadata| {
-        p.bank == WAGAKKI_BANK && (q_lower.contains("wagakki") || q.contains("和楽器"))
+        (p.bank == WAGAKKI_BANK && (q_lower.contains("wagakki") || q.contains("和楽器")))
+            || (p.bank == ORCHESTRA_BANK
+                && (q_lower.contains("orchestra") || q.contains("オーケストラ")))
+            || (p.bank == JAZZ_BANK && (q_lower.contains("jazz") || q.contains("ジャズ")))
     };
     all_bank_presets()
         .filter(|p| {
@@ -165,14 +191,27 @@ mod tests {
     fn bank_lookup_and_names() {
         assert_eq!(get_bank_preset(0, 107).name_en, "Koto");
         assert_eq!(get_bank_preset(WAGAKKI_BANK, 0).name_ja, "琵琶");
+        assert_eq!(get_bank_preset(ORCHESTRA_BANK, 0).name_en, "Alto Flute");
+        assert_eq!(get_bank_preset(JAZZ_BANK, 11).name_en, "Flugelhorn");
         // Unknown program in a bank and unknown banks fall back to General MIDI
         assert_eq!(get_bank_preset(WAGAKKI_BANK, 120).program, 120);
+        assert_eq!(get_bank_preset(ORCHESTRA_BANK, 120).program, 120);
+        assert_eq!(get_bank_preset(JAZZ_BANK, 120).program, 120);
         assert_eq!(get_bank_preset(9, 3).bank, 0);
-        // GM names win exact matches; 和楽器 names are found by Japanese and English name
+        // GM names win exact matches; extension bank names are found by Japanese and English name
         assert_eq!(find_preset("koto").unwrap().bank, 0);
         assert_eq!(find_preset("篳篥").unwrap().bank, WAGAKKI_BANK);
         assert_eq!(find_preset("shinobue").unwrap().name_ja, "篠笛");
+        assert_eq!(find_preset("flugelhorn").unwrap().bank, JAZZ_BANK);
+        assert_eq!(find_preset("フリューゲルホルン").unwrap().bank, JAZZ_BANK);
+        assert_eq!(find_preset("bass clarinet").unwrap().bank, ORCHESTRA_BANK);
+        assert_eq!(
+            find_preset("コントラファゴット").unwrap().bank,
+            ORCHESTRA_BANK
+        );
         assert_eq!(search_presets("和楽器").len(), WAGAKKI_COUNT);
+        assert!(search_presets("オーケストラ").len() >= ORCHESTRA_COUNT);
+        assert!(search_presets("ジャズ").len() >= JAZZ_COUNT);
     }
 
     #[test]
@@ -185,6 +224,16 @@ mod tests {
         for (i, p) in WAGAKKI_PRESETS.iter().enumerate() {
             assert_eq!(p.program as usize, i);
             assert_eq!(p.bank, WAGAKKI_BANK);
+            assert!(!p.name_en.is_empty() && !p.name_ja.is_empty());
+        }
+        for (i, p) in ORCHESTRA_PRESETS.iter().enumerate() {
+            assert_eq!(p.program as usize, i);
+            assert_eq!(p.bank, ORCHESTRA_BANK);
+            assert!(!p.name_en.is_empty() && !p.name_ja.is_empty());
+        }
+        for (i, p) in JAZZ_PRESETS.iter().enumerate() {
+            assert_eq!(p.program as usize, i);
+            assert_eq!(p.bank, JAZZ_BANK);
             assert!(!p.name_en.is_empty() && !p.name_ja.is_empty());
         }
         for p in ALL_PRESETS.iter() {

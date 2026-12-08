@@ -307,7 +307,7 @@ impl SynthEngineKind {
 #[derive(Clone, Copy, Debug)]
 pub struct PresetMetadata {
     pub program: u8,
-    /// MIDI bank (CC 0 / Bank Select MSB): 0 = General MIDI, 1 = SoundHall 和楽器 bank.
+    /// MIDI bank (CC 0 / Bank Select MSB): 0 = General MIDI, 1 = 和楽器, 2 = オーケストラ, 3 = ジャズ.
     pub bank: u8,
     pub name_en: &'static str,
     pub name_ja: &'static str,

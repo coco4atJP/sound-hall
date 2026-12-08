@@ -8,8 +8,8 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::slice;
 
 use sound_hall_core::{
-    all_drums, all_presets, list_demos, parse_demo, parse_score, parse_smf, wagakki_presets,
-    write_wav_i16, MidiEvent, MidiSequencer, MidiSong, SoundHallEngine,
+    all_drums, all_presets, jazz_presets, list_demos, orchestra_presets, parse_demo, parse_score,
+    parse_smf, wagakki_presets, write_wav_i16, MidiEvent, MidiSequencer, MidiSong, SoundHallEngine,
 };
 
 /// Opaque studio state wrapping `SoundHallEngine` with a real-time sequencer,
@@ -732,7 +732,7 @@ pub unsafe extern "C" fn sh_channel_program(ptr: *const WasmStudio, ch: u8) -> u
         .unwrap_or(0)
 }
 
-/// Returns the current Bank Select MSB (CC 0) of `ch` (0 = General MIDI, 1 = 和楽器).
+/// Returns the current Bank Select MSB (CC 0) of `ch` (0 = General MIDI, 1 = 和楽器, 2 = オーケストラ, 3 = ジャズ).
 ///
 /// # Safety
 /// `ptr` must be a valid pointer from `sh_engine_new`.
@@ -927,6 +927,18 @@ pub extern "C" fn sh_wagakki_count() -> u32 {
     wagakki_presets().len() as u32
 }
 
+/// Returns the number of presets in the オーケストラ bank (Bank Select MSB 2).
+#[no_mangle]
+pub extern "C" fn sh_orchestra_count() -> u32 {
+    orchestra_presets().len() as u32
+}
+
+/// Returns the number of presets in the ジャズ bank (Bank Select MSB 3).
+#[no_mangle]
+pub extern "C" fn sh_jazz_count() -> u32 {
+    jazz_presets().len() as u32
+}
+
 /// Returns the total number of built-in GM drum kit voices (47).
 #[no_mangle]
 pub extern "C" fn sh_drum_count() -> u32 {
@@ -942,6 +954,8 @@ mod tests {
         assert_eq!(sh_preset_count(), 128);
         assert_eq!(sh_drum_count(), 47);
         assert_eq!(sh_wagakki_count(), 23);
+        assert_eq!(sh_orchestra_count(), 28);
+        assert_eq!(sh_jazz_count(), 24);
 
         let mem = sh_alloc(64);
         assert!(!mem.is_null());

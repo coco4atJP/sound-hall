@@ -15,7 +15,8 @@ pub use midi::event::{MidiEvent, MidiSong, TimedEvent};
 pub use midi::smf::{parse_smf, MidiSequencer, SmfError};
 pub use presets::{
     all_bank_presets, all_drums, all_presets, bank_presets, find_preset, get_bank_preset,
-    get_drum_info, get_drum_patch, get_preset, search_presets, wagakki_presets, WAGAKKI_BANK,
+    get_drum_info, get_drum_patch, get_preset, jazz_presets, orchestra_presets, search_presets,
+    wagakki_presets, JAZZ_BANK, JAZZ_COUNT, ORCHESTRA_BANK, ORCHESTRA_COUNT, WAGAKKI_BANK,
     WAGAKKI_COUNT,
 };
 pub use score::demos::{get_demo, list_demos, parse_demo, DemoSong};

@@ -1,6 +1,6 @@
 # Midnight Jazz Club — Showcase for SoundHall Jazz Bank (Bank 3)
 # Features: Flugelhorn, Subtone Tenor Sax, Jazz Grand Piano, Walking Upright Bass,
-# Jazz Vibraphone (Motor On), Harmon Mute Trumpet, and GM Standard Drums
+# Jazz Vibraphone (Motor On), and GM Standard Drums
 
 tempo 116
 
@@ -16,8 +16,8 @@ r1 | r2 g8 b-8 >d8 c8< | c2 b-4 g4 | a1
 
 track JazzPiano ch=2 bank=3 program=0 vol=86 pan=40 rev=36
 o3 l4 q7 v78
-[f a >c e<]2 r4 [f a >c e<]4 | r4 [g b- >d f<]2. | [e g b- >d<]2 r4 [c e g b-<]4 | r4 [f a >c e<]2. |
-[d f a >c<]2 r4 [d f a >c<]4 | r4 [g b- >d f<]2. | [c e g b-<]2 [c e g b-<]2 | [f a >c e<]1
+[f a >c e<]2 r4 [f a >c e<]4 | r4 [g b- >d f<]2. | [e g b- >d<]2 r4 [c e g b-]4 | r4 [f a >c e<]2. |
+[d f a >c<]2 r4 [d f a >c<]4 | r4 [g b- >d f<]2. | [c e g b-]2 [c e g b-]2 | [f a >c e<]1
 
 track WalkingBass ch=3 bank=3 program=8 vol=102 pan=62 rev=22
 o2 l4 q7 v96

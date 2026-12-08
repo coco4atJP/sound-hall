@@ -1288,3 +1288,25 @@ fn verify_orchestra_and_jazz_banks_select_and_voices() {
         assert!(rms(&samples) > 0.01);
     }
 }
+
+#[test]
+fn midnight_jazz_piano_ends_in_its_written_register() {
+    use sound_hall_core::MidiEvent;
+
+    let song = parse_score(include_str!("../../../examples/midnight_jazz_club.shs"))
+        .expect("showcase score parses");
+    let piano_notes: Vec<u8> = song
+        .events
+        .iter()
+        .filter_map(|timed| match timed.event {
+            MidiEvent::NoteOn {
+                channel: 2, note, ..
+            } => Some(note),
+            _ => None,
+        })
+        .collect();
+
+    // The three C7 chords must not lower the track's octave.
+    assert!(piano_notes.iter().all(|note| (48..=65).contains(note)));
+    assert!(piano_notes.ends_with(&[53, 57, 60, 64]));
+}

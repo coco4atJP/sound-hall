@@ -68,7 +68,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Bass,
         gain: 4.40,
         default_reverb: 0.14,
-        default_chorus: 0.05,
+        default_chorus: 0.0,
         pitch_range: (28, 67),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.28,
@@ -95,7 +95,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Bass,
         gain: 4.26,
         default_reverb: 0.14,
-        default_chorus: 0.05,
+        default_chorus: 0.0,
         pitch_range: (28, 67),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.14,
@@ -286,7 +286,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Strings,
         gain: 4.28,
         default_reverb: 0.36,
-        default_chorus: 0.06,
+        default_chorus: 0.0,
         pitch_range: (55, 96),
         patch: SynthEngineKind::BowedString(BowedParams {
             bow_pressure: 0.68,
@@ -309,7 +309,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Strings,
         gain: 6.56,
         default_reverb: 0.36,
-        default_chorus: 0.06,
+        default_chorus: 0.0,
         pitch_range: (48, 84),
         patch: SynthEngineKind::BowedString(BowedParams {
             bow_pressure: 0.64,
@@ -332,7 +332,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Strings,
         gain: 5.59,
         default_reverb: 0.36,
-        default_chorus: 0.05,
+        default_chorus: 0.0,
         pitch_range: (36, 76),
         patch: SynthEngineKind::BowedString(BowedParams {
             bow_pressure: 0.66,
@@ -378,7 +378,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Strings,
         gain: 4.49,
         default_reverb: 0.40,
-        default_chorus: 0.22,
+        default_chorus: 0.0,
         pitch_range: (36, 96),
         patch: SynthEngineKind::BowedString(BowedParams {
             bow_pressure: 0.72,
@@ -401,7 +401,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Strings,
         gain: 4.95,
         default_reverb: 0.30,
-        default_chorus: 0.14,
+        default_chorus: 0.0,
         pitch_range: (36, 88),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.28,
@@ -428,7 +428,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Strings,
         gain: 3.25,
         default_reverb: 0.42,
-        default_chorus: 0.06,
+        default_chorus: 0.0,
         pitch_range: (24, 96),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.35,
@@ -477,7 +477,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Ensemble,
         gain: 3.34,
         default_reverb: 0.44,
-        default_chorus: 0.28,
+        default_chorus: 0.0,
         pitch_range: (36, 96),
         patch: SynthEngineKind::BowedString(BowedParams {
             bow_pressure: 0.62,
@@ -500,7 +500,7 @@ pub const PRESETS_32_55: [PresetMetadata; 24] = [
         family: GmFamily::Ensemble,
         gain: 3.36,
         default_reverb: 0.48,
-        default_chorus: 0.32,
+        default_chorus: 0.0,
         pitch_range: (36, 96),
         patch: SynthEngineKind::BowedString(BowedParams {
             bow_pressure: 0.54,

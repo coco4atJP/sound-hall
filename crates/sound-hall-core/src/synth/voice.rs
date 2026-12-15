@@ -457,7 +457,11 @@ impl Voice {
             base_hz,
             gain: preset.gain * vel_gain,
             reverb_send: (preset.default_reverb * 0.7 + reverb_override * 0.3).clamp(0.0, 1.0),
-            chorus_send: (preset.default_chorus.max(chorus_override)).clamp(0.0, 1.0),
+            chorus_send: if preset.patch.is_physical_modeling() {
+                chorus_override.clamp(0.0, 1.0)
+            } else {
+                preset.default_chorus.max(chorus_override).clamp(0.0, 1.0)
+            },
             age,
             sustained: false,
             stealing: false,

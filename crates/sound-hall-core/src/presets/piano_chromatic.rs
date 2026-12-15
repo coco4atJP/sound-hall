@@ -115,7 +115,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::Piano,
         gain: 4.19,
         default_reverb: 0.30,
-        default_chorus: 0.05,
+        default_chorus: 0.0,
         pitch_range: (21, 108),
         patch: SynthEngineKind::HammeredString(HammeredParams {
             unison_count: 3,
@@ -140,7 +140,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::Piano,
         gain: 4.02,
         default_reverb: 0.28,
-        default_chorus: 0.06,
+        default_chorus: 0.0,
         pitch_range: (21, 108),
         patch: SynthEngineKind::HammeredString(HammeredParams {
             unison_count: 3,
@@ -165,7 +165,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::Piano,
         gain: 10.5,
         default_reverb: 0.26,
-        default_chorus: 0.38,
+        default_chorus: 0.0,
         pitch_range: (28, 103),
         patch: SynthEngineKind::HammeredString(HammeredParams {
             unison_count: 2,
@@ -190,7 +190,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::Piano,
         gain: 4.53,
         default_reverb: 0.24,
-        default_chorus: 0.12,
+        default_chorus: 0.0,
         pitch_range: (21, 108),
         patch: SynthEngineKind::HammeredString(HammeredParams {
             unison_count: 3,
@@ -292,7 +292,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::Piano,
         gain: 4.68,
         default_reverb: 0.15,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (28, 88),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.09,
@@ -319,7 +319,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::ChromaticPercussion,
         gain: 2.35,
         default_reverb: 0.38,
-        default_chorus: 0.10,
+        default_chorus: 0.0,
         pitch_range: (60, 108),
         patch: SynthEngineKind::ModalPercussion(ModalParams {
             modes: CELESTA_MODES,
@@ -385,7 +385,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::ChromaticPercussion,
         gain: 2.62,
         default_reverb: 0.34,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (53, 89),
         patch: SynthEngineKind::ModalPercussion(ModalParams {
             modes: VIBES_MODES,
@@ -473,7 +473,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::ChromaticPercussion,
         gain: 6.24,
         default_reverb: 0.32,
-        default_chorus: 0.10,
+        default_chorus: 0.0,
         pitch_range: (48, 96),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.18,

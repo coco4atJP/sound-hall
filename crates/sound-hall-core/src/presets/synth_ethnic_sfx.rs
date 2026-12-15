@@ -936,7 +936,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
         family: GmFamily::Ethnic,
         gain: 4.52,
         default_reverb: 0.36,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (48, 84),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.11,
@@ -1066,7 +1066,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
         family: GmFamily::Ethnic,
         gain: 6.26,
         default_reverb: 0.38,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (55, 84),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::DoubleReed,
@@ -1201,7 +1201,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
         family: GmFamily::Percussive,
         gain: 2.31,
         default_reverb: 0.34,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (52, 88),
         patch: SynthEngineKind::ModalPercussion(ModalParams {
             modes: STEEL_DRUM_MODES,

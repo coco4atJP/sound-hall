@@ -9,9 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sound_hall_core::{
-    all_bank_presets, all_drums, find_preset, get_demo, list_demos, parse_demo, parse_score,
-    parse_smf, search_presets, write_wav_i16, MidiEvent, MidiSequencer, MidiSong, SoundHallEngine,
-    TimedEvent, JAZZ_BANK, ORCHESTRA_BANK, WAGAKKI_BANK,
+    all_bank_presets, all_drums, find_preset, get_demo, humanize_song, list_demos, parse_demo,
+    parse_score, parse_smf, search_presets, write_wav_i16, HumanizeConfig, MidiEvent,
+    MidiSequencer, MidiSong, SoundHallEngine, TimedEvent, JAZZ_BANK, ORCHESTRA_BANK, WAGAKKI_BANK,
 };
 
 fn print_help() {
@@ -30,16 +30,21 @@ COMMANDS:
       単音を合成してWAV書き出し / 試聴再生
   chord <program_or_name> [pitches=60,64,67] [--duration 2.0] [--arpeggio 0.05] [--out path.wav] [--play]
       和音（アルペジオ対応）を合成してWAV書き出し / 試聴再生
-  demo [name|list] [--out path.wav] [--play] [--reverb 0.3] [--normalize]
+  demo [name|list] [--out path.wav] [--play] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>]
       内蔵デモ曲の一覧表示またはレンダリング・再生 (orchestra, jazz, wagakki, matsuri, gagaku, electronic, gm-tour)
-  render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize]
+  render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>]
       MIDI (.mid) またはスコア (.shs) ファイルをWAVにレンダリング
-  play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3]
+  play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>]
       MIDI (.mid) またはスコア (.shs) ファイルを即座に再生
   benchmark [--voices 32] [--seconds 10] [--sample-rate 44100]
       マルチボイス同時発音の処理速度・リアルタイム倍率を測定
   serve [--port 8080] [--dir web]
-      ビジュアルWebスタジオ (SoundHall Studio) のローカルHTTPサーバーを起動"#
+      ビジュアルWebスタジオ (SoundHall Studio) のローカルHTTPサーバーを起動
+
+HUMANIZE OPTIONS (demo / render / play):
+  --humanize [amount]   タイミング揺らぎ・ベロシティ変化・和音ロール・フレーズCC11を有効化
+                        (amount は 0.0..=1.0、省略時は既定値 0.5。未指定なら完全に無効)
+  --humanize-seed <u64> 乱数シード (同一シード・同一入力で同一結果)"#
     );
 }
 
@@ -88,6 +93,35 @@ fn parse_u8_arg(args: &[String], idx: usize, flag: &str, min: u8, max: u8) -> u8
     raw.parse::<u8>()
         .unwrap_or_else(|_| die(&format!("invalid byte '{raw}' for {flag}")))
         .clamp(min, max)
+}
+
+fn parse_u64_arg(args: &[String], idx: usize, flag: &str) -> u64 {
+    let raw = require_arg(args, idx, flag);
+    raw.parse::<u64>()
+        .unwrap_or_else(|_| die(&format!("invalid integer '{raw}' for {flag}")))
+}
+
+/// Parses the optional amount of `--humanize [amount]`, leaving the following token
+/// untouched when it is not a number (so `demo --humanize orchestra` still works).
+fn parse_optional_humanize_amount(args: &[String], i: &mut usize) -> f32 {
+    let default_amount = HumanizeConfig::default().amount;
+    let Some(next) = args.get(*i + 1) else {
+        return default_amount;
+    };
+    match next.parse::<f32>() {
+        Ok(value) if value.is_finite() => {
+            *i += 1;
+            value.clamp(0.0, 1.0)
+        }
+        _ => default_amount,
+    }
+}
+
+fn apply_humanize(song: MidiSong, amount: Option<f32>, seed: u64) -> MidiSong {
+    match amount {
+        Some(amount) => humanize_song(&song, &HumanizeConfig { seed, amount }),
+        None => song,
+    }
 }
 
 fn parse_usize_arg(args: &[String], idx: usize, flag: &str, min: usize, max: usize) -> usize {
@@ -582,6 +616,8 @@ fn cmd_demo(args: &[String]) {
     let mut sample_rate = 44100u32;
     let mut reverb = 0.32_f32;
     let mut normalize = true;
+    let mut humanize_amount: Option<f32> = None;
+    let mut humanize_seed = HumanizeConfig::default().seed;
 
     let mut i = 0;
     while i < args.len() {
@@ -609,6 +645,13 @@ fn cmd_demo(args: &[String]) {
             }
             "--normalize" => normalize = true,
             "--no-normalize" => normalize = false,
+            "--humanize" => {
+                humanize_amount = Some(parse_optional_humanize_amount(args, &mut i));
+            }
+            "--humanize-seed" => {
+                i += 1;
+                humanize_seed = parse_u64_arg(args, i, "--humanize-seed");
+            }
             arg if !arg.starts_with('-') && !explicit_name => {
                 demo_name = arg.to_string();
                 explicit_name = true;
@@ -636,6 +679,7 @@ fn cmd_demo(args: &[String]) {
         ))
     });
     let song = parse_demo(&demo_name).unwrap_or_else(|| die("failed to parse built-in demo"));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
 
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
@@ -661,13 +705,15 @@ fn cmd_demo(args: &[String]) {
 
 fn cmd_render(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize]");
+        die("usage: sound-hall render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>]");
     }
     let input = PathBuf::from(&args[0]);
     let mut out_path: Option<PathBuf> = None;
     let mut sample_rate = 44100u32;
     let mut reverb = 0.30_f32;
     let mut normalize = false;
+    let mut humanize_amount: Option<f32> = None;
+    let mut humanize_seed = HumanizeConfig::default().seed;
 
     let mut i = 1;
     while i < args.len() {
@@ -685,6 +731,13 @@ fn cmd_render(args: &[String]) {
                 reverb = parse_f32_arg(args, i, "--reverb", 0.0, 1.0);
             }
             "--normalize" => normalize = true,
+            "--humanize" => {
+                humanize_amount = Some(parse_optional_humanize_amount(args, &mut i));
+            }
+            "--humanize-seed" => {
+                i += 1;
+                humanize_seed = parse_u64_arg(args, i, "--humanize-seed");
+            }
             other => die(&format!("unknown option for render: {other}")),
         }
         i += 1;
@@ -692,6 +745,7 @@ fn cmd_render(args: &[String]) {
 
     let out = out_path.unwrap_or_else(|| input.with_extension("wav"));
     let song = load_song(&input).unwrap_or_else(|e| die(&e));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
 
@@ -712,11 +766,13 @@ fn cmd_render(args: &[String]) {
 
 fn cmd_play(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3]");
+        die("usage: sound-hall play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>]");
     }
     let input = PathBuf::from(&args[0]);
     let mut sample_rate = 44100u32;
     let mut reverb = 0.30_f32;
+    let mut humanize_amount: Option<f32> = None;
+    let mut humanize_seed = HumanizeConfig::default().seed;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -728,12 +784,20 @@ fn cmd_play(args: &[String]) {
                 i += 1;
                 reverb = parse_f32_arg(args, i, "--reverb", 0.0, 1.0);
             }
+            "--humanize" => {
+                humanize_amount = Some(parse_optional_humanize_amount(args, &mut i));
+            }
+            "--humanize-seed" => {
+                i += 1;
+                humanize_seed = parse_u64_arg(args, i, "--humanize-seed");
+            }
             other => die(&format!("unknown option for play: {other}")),
         }
         i += 1;
     }
 
     let song = load_song(&input).unwrap_or_else(|e| die(&e));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
     let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);

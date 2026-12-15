@@ -114,6 +114,12 @@ cargo build --release --workspace
 ./target/release/sound-hall demo gagaku --play     # 雅楽（笙・篳篥・龍笛・楽箏）
 ./target/release/sound-hall demo matsuri --play    # 祭囃子（篠笛・締太鼓・長胴太鼓・当り鉦・津軽三味線）
 ./target/release/sound-hall note 篠笛 G5 --play
+
+# ヒューマナイズ（タイミング揺らぎ・ベロシティ変化・和音ロール・フレーズCC11）で
+# 人間らしい表情を付加。既定はOFF、--humanize のみで amount=0.5、シード固定で再現可能
+./target/release/sound-hall demo orchestra -o orchestra_dry.wav
+./target/release/sound-hall demo orchestra --humanize -o orchestra_humanized.wav
+./target/release/sound-hall render song.mid -o song_humanized.wav --humanize 0.8 --humanize-seed 42
 ```
 
 ### `.mid` / `.shs` ファイルのレンダリング・再生とベンチマーク

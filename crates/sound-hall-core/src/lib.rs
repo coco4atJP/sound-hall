@@ -12,6 +12,9 @@ pub mod synth;
 pub mod wav;
 
 pub use midi::event::{MidiEvent, MidiSong, TimedEvent};
+pub use midi::humanize::{
+    humanize_song, HumanizeConfig, DEFAULT_HUMANIZE_AMOUNT, DEFAULT_HUMANIZE_SEED,
+};
 pub use midi::smf::{parse_smf, MidiSequencer, SmfError};
 pub use presets::{
     all_bank_presets, all_drums, all_presets, bank_presets, find_preset, get_bank_preset,

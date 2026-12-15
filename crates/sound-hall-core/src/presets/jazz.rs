@@ -24,18 +24,30 @@ pub const JAZZ_COUNT: usize = 24;
 
 const NO_FORMANTS: [(f32, f32, f32); 3] = [(0.0, 1.0, 0.0); 3];
 
-/// Aluminum vibraphone bar modes for warm yarn-mallet ballad playing (motor on).
+/// Aluminum vibraphone bar modes for warm yarn-mallet ballad playing (motor on):
+/// tuned bar partials 1 : 3.99 : 9.42 : 15.8 : 22.4 with a resonator octave and a slight
+/// doublet split on the second partial.
 const JAZZ_VIBES_MOTOR_MODES: &[ModeSpec] = &[
     ModeSpec::new(1.0, 1.0, 1.85),
+    ModeSpec::new(2.0, 0.030, 1.35),
     ModeSpec::new(3.99, 0.24, 0.62),
+    ModeSpec::new(3.993, 0.05, 0.58),
     ModeSpec::new(9.42, 0.06, 0.20),
+    ModeSpec::new(15.8, 0.025, 0.11),
+    ModeSpec::new(22.4, 0.012, 0.065),
+    ModeSpec::new(29.6, 0.006, 0.040),
 ];
 
 /// Aluminum vibraphone bar modes for harder 4-mallet modern jazz playing (motor off).
 const JAZZ_VIBES_DRY_MODES: &[ModeSpec] = &[
     ModeSpec::new(1.0, 1.0, 1.55),
+    ModeSpec::new(2.0, 0.04, 1.10),
     ModeSpec::new(3.99, 0.34, 0.56),
+    ModeSpec::new(3.993, 0.06, 0.52),
     ModeSpec::new(9.42, 0.11, 0.22),
+    ModeSpec::new(15.8, 0.04, 0.12),
+    ModeSpec::new(22.4, 0.02, 0.07),
+    ModeSpec::new(29.6, 0.010, 0.043),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -139,7 +151,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Piano,
         2.88,
         0.24,
-        0.04,
+        0.0,
         (21, 108),
         SynthEngineKind::HammeredString(HammeredParams {
             unison_count: 3,
@@ -233,7 +245,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Piano,
         3.95,
         0.14,
-        0.08,
+        0.0,
         (29, 89),
         plucked(
             0.08,
@@ -257,7 +269,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Guitar,
         5.64,
         0.24,
-        0.10,
+        0.0,
         (40, 86),
         plucked(
             0.34,
@@ -372,7 +384,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Bass,
         4.12,
         0.14,
-        0.06,
+        0.0,
         (28, 67),
         plucked(
             0.16,
@@ -396,7 +408,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Brass,
         3.20,
         0.34,
-        0.04,
+        0.0,
         (48, 86),
         wind(
             WindType::LipReed,
@@ -588,7 +600,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Reed,
         2.78,
         0.36,
-        0.06,
+        0.0,
         (44, 76),
         wind(
             WindType::SingleReed,
@@ -618,7 +630,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Reed,
         2.88,
         0.26,
-        0.04,
+        0.0,
         (49, 81),
         wind(
             WindType::SingleReed,
@@ -648,7 +660,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Reed,
         1.79,
         0.30,
-        0.04,
+        0.0,
         (50, 91),
         wind(
             WindType::SingleReed,
@@ -678,7 +690,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Pipe,
         5.96,
         0.32,
-        0.05,
+        0.0,
         (60, 96),
         wind(
             WindType::FluteJet,
@@ -726,12 +738,13 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::ChromaticPercussion,
         2.51,
         0.34,
-        0.08,
+        0.0,
         (53, 89),
         SynthEngineKind::ModalPercussion(ModalParams {
             modes: JAZZ_VIBES_MOTOR_MODES,
             mallet_hardness: 0.46,
             noise_amt: 0.035,
+            strike_position: 0.25,
             tremolo_hz: 5.4,
             tremolo_depth: 0.42,
             release_time: 0.52,
@@ -752,6 +765,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
             modes: JAZZ_VIBES_DRY_MODES,
             mallet_hardness: 0.72,
             noise_amt: 0.06,
+            strike_position: 0.25,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.36,

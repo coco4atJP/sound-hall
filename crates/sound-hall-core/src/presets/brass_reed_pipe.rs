@@ -150,7 +150,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Brass,
         gain: 3.34,
         default_reverb: 0.40,
-        default_chorus: 0.10,
+        default_chorus: 0.0,
         pitch_range: (34, 77),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::LipReed,
@@ -294,7 +294,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Reed,
         gain: 3.18,
         default_reverb: 0.30,
-        default_chorus: 0.06,
+        default_chorus: 0.0,
         pitch_range: (56, 88),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::SingleReed,
@@ -328,7 +328,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Reed,
         gain: 3.10,
         default_reverb: 0.30,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (49, 81),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::SingleReed,
@@ -362,7 +362,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Reed,
         gain: 2.57,
         default_reverb: 0.32,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (44, 76),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::SingleReed,
@@ -540,7 +540,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Reed,
         gain: 1.93,
         default_reverb: 0.32,
-        default_chorus: 0.04,
+        default_chorus: 0.0,
         pitch_range: (50, 91),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::SingleReed,
@@ -603,7 +603,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Pipe,
         gain: 3.27,
         default_reverb: 0.36,
-        default_chorus: 0.05,
+        default_chorus: 0.0,
         pitch_range: (60, 96),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::FluteJet,
@@ -661,7 +661,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Pipe,
         gain: 3.77,
         default_reverb: 0.44,
-        default_chorus: 0.08,
+        default_chorus: 0.0,
         pitch_range: (55, 96),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::FluteJet,
@@ -690,7 +690,7 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Pipe,
         gain: 4.47,
         default_reverb: 0.42,
-        default_chorus: 0.06,
+        default_chorus: 0.0,
         pitch_range: (48, 88),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::FluteJet,

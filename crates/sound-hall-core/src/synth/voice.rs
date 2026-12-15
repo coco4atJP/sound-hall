@@ -104,7 +104,7 @@ enum EngineRuntime {
     },
     Modal {
         params: ModalParams,
-        bank: ModalBank,
+        bank: Box<ModalBank>,
         adsr: Adsr,
         elapsed: f32,
         re_struck: bool,
@@ -440,17 +440,18 @@ impl Voice {
                     adsr.trigger();
                     EngineRuntime::Modal {
                         params: p,
-                        bank: ModalBank::new(
+                        bank: Box::new(ModalBank::new_with_strike(
                             p.modes,
                             base_hz,
                             sr,
                             velocity,
+                            p.strike_position,
                             p.mallet_hardness,
                             p.noise_amt,
                             p.tremolo_hz,
                             p.tremolo_depth,
                             seed,
-                        ),
+                        )),
                         adsr,
                         elapsed: 0.0,
                         re_struck: false,
@@ -536,7 +537,11 @@ impl Voice {
             base_hz,
             gain: preset.gain * vel_gain,
             reverb_send: (preset.default_reverb * 0.7 + reverb_override * 0.3).clamp(0.0, 1.0),
-            chorus_send: (preset.default_chorus.max(chorus_override)).clamp(0.0, 1.0),
+            chorus_send: if preset.patch.is_physical_modeling() {
+                chorus_override.clamp(0.0, 1.0)
+            } else {
+                preset.default_chorus.max(chorus_override).clamp(0.0, 1.0)
+            },
             age,
             sustained: false,
             stealing: false,

@@ -28,77 +28,134 @@ pub const ORCHESTRA_COUNT: usize = 28;
 const CONCERT_BASS_DRUM_MODES: &[ModeSpec] = &[
     ModeSpec::new(1.00, 1.00, 2.80),
     ModeSpec::new(1.38, 0.62, 1.95),
+    ModeSpec::new(1.59, 0.35, 1.55),
     ModeSpec::new(1.79, 0.40, 1.25),
-    ModeSpec::new(2.16, 0.28, 0.85),
+    ModeSpec::new(2.14, 0.22, 0.95),
+    ModeSpec::new(2.30, 0.20, 0.82),
     ModeSpec::new(2.55, 0.18, 0.55),
+    ModeSpec::new(2.65, 0.14, 0.48),
+    ModeSpec::new(2.92, 0.11, 0.40),
     ModeSpec::new(3.02, 0.11, 0.35),
+    ModeSpec::new(3.16, 0.08, 0.30),
+    ModeSpec::new(3.50, 0.065, 0.25),
     ModeSpec::new(3.65, 0.06, 0.22),
+    ModeSpec::new(4.06, 0.045, 0.18),
+    ModeSpec::new(4.60, 0.032, 0.14),
+    ModeSpec::new(5.20, 0.022, 0.11),
 ];
 
 /// Concert snare drum: high-tension circular membrane (Bessel mode ratios) paired with
 /// crisp snare-wire noise excitation.
 const CONCERT_SNARE_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.00, 0.68, 0.15),
-    ModeSpec::new(1.59, 0.44, 0.11),
+    ModeSpec::new(1.00, 0.68, 0.150),
+    ModeSpec::new(1.59, 0.44, 0.110),
     ModeSpec::new(2.14, 0.32, 0.085),
     ModeSpec::new(2.30, 0.24, 0.075),
     ModeSpec::new(2.65, 0.20, 0.062),
     ModeSpec::new(2.92, 0.16, 0.052),
     ModeSpec::new(3.16, 0.12, 0.042),
     ModeSpec::new(3.60, 0.09, 0.034),
+    ModeSpec::new(3.83, 0.07, 0.028),
+    ModeSpec::new(4.06, 0.055, 0.024),
+    ModeSpec::new(4.23, 0.045, 0.021),
+    ModeSpec::new(4.60, 0.035, 0.018),
+    ModeSpec::new(5.10, 0.025, 0.015),
+    ModeSpec::new(5.72, 0.018, 0.012),
 ];
 
 /// Tam-tam (orchestral gong): large flat-rimmed bronze plate with dense, wide-ranging
-/// inharmonic modes and a long, shimmering decay.
+/// inharmonic modes, split doublets that beat slowly, and a long, shimmering decay.
 const TAM_TAM_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.00, 0.85, 6.2),
-    ModeSpec::new(1.18, 0.60, 5.6),
-    ModeSpec::new(1.54, 0.52, 4.9),
-    ModeSpec::new(1.87, 0.46, 4.4),
-    ModeSpec::new(2.39, 0.42, 3.8),
-    ModeSpec::new(3.11, 0.36, 3.2),
-    ModeSpec::new(4.08, 0.30, 2.6),
-    ModeSpec::new(5.26, 0.24, 2.1),
-    ModeSpec::new(6.73, 0.18, 1.6),
-    ModeSpec::new(8.42, 0.13, 1.2),
+    ModeSpec::new(1.000, 0.85, 6.20),
+    ModeSpec::new(1.003, 0.22, 5.80),
+    ModeSpec::new(1.180, 0.60, 5.60),
+    ModeSpec::new(1.184, 0.15, 5.20),
+    ModeSpec::new(1.540, 0.52, 4.90),
+    ModeSpec::new(1.870, 0.46, 4.40),
+    ModeSpec::new(2.390, 0.42, 3.80),
+    ModeSpec::new(2.580, 0.30, 3.50),
+    ModeSpec::new(2.810, 0.26, 3.20),
+    ModeSpec::new(3.110, 0.36, 3.20),
+    ModeSpec::new(3.520, 0.24, 2.90),
+    ModeSpec::new(4.080, 0.30, 2.60),
+    ModeSpec::new(4.610, 0.20, 2.30),
+    ModeSpec::new(5.260, 0.24, 2.10),
+    ModeSpec::new(5.940, 0.16, 1.90),
+    ModeSpec::new(6.730, 0.18, 1.60),
+    ModeSpec::new(7.510, 0.12, 1.45),
+    ModeSpec::new(8.420, 0.13, 1.20),
+    ModeSpec::new(9.630, 0.09, 1.10),
+    ModeSpec::new(11.20, 0.065, 0.95),
+    ModeSpec::new(13.10, 0.045, 0.80),
+    ModeSpec::new(15.50, 0.032, 0.65),
+    ModeSpec::new(18.40, 0.022, 0.50),
 ];
 
 /// Crotales (antique cymbals): thick cast-bronze tuned discs with a pure, long-ringing
 /// doublet fundamental and bright, high-Q circular-plate overtones.
 const CROTALES_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.00, 1.00, 4.2),
-    ModeSpec::new(1.0018, 0.32, 3.8),
-    ModeSpec::new(2.76, 0.26, 1.9),
-    ModeSpec::new(3.89, 0.15, 1.2),
+    ModeSpec::new(1.00, 1.00, 4.20),
+    ModeSpec::new(1.0018, 0.32, 3.80),
+    ModeSpec::new(2.76, 0.26, 1.90),
+    ModeSpec::new(2.764, 0.10, 1.70),
+    ModeSpec::new(3.89, 0.15, 1.20),
     ModeSpec::new(5.42, 0.10, 0.75),
+    ModeSpec::new(5.431, 0.04, 0.65),
     ModeSpec::new(7.15, 0.06, 0.45),
+    ModeSpec::new(8.84, 0.035, 0.34),
+    ModeSpec::new(10.9, 0.025, 0.24),
+    ModeSpec::new(13.2, 0.018, 0.17),
+    ModeSpec::new(16.0, 0.012, 0.12),
+    ModeSpec::new(19.2, 0.008, 0.085),
+    ModeSpec::new(22.8, 0.005, 0.060),
 ];
 
 /// Orchestral chimes (symphonic tubular bells): suspended brass tubes whose strike modes
-/// cluster near 2:3:4 around a long, resonant cathedral bell decay.
+/// cluster near 2:3:4 around a long, resonant cathedral bell decay, with tuned hum/tierce
+/// partials and beating doublets.
 const ORCHESTRAL_CHIMES_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.00, 0.90, 3.2),
-    ModeSpec::new(1.0025, 0.24, 2.9),
-    ModeSpec::new(1.503, 0.52, 2.6),
-    ModeSpec::new(2.008, 0.66, 2.3),
+    ModeSpec::new(0.50, 0.16, 3.00),
+    ModeSpec::new(1.00, 0.90, 3.20),
+    ModeSpec::new(1.0025, 0.24, 2.90),
+    ModeSpec::new(1.20, 0.26, 2.75),
+    ModeSpec::new(1.503, 0.52, 2.60),
+    ModeSpec::new(2.008, 0.66, 2.30),
+    ModeSpec::new(2.0118, 0.14, 2.15),
     ModeSpec::new(2.49, 0.38, 1.85),
+    ModeSpec::new(2.66, 0.20, 1.70),
     ModeSpec::new(3.02, 0.28, 1.45),
     ModeSpec::new(3.86, 0.18, 1.05),
     ModeSpec::new(4.74, 0.11, 0.72),
+    ModeSpec::new(5.61, 0.075, 0.60),
+    ModeSpec::new(6.55, 0.050, 0.50),
+    ModeSpec::new(7.62, 0.035, 0.42),
+    ModeSpec::new(8.84, 0.025, 0.35),
+    ModeSpec::new(10.3, 0.018, 0.28),
+    ModeSpec::new(12.1, 0.012, 0.22),
+    ModeSpec::new(14.3, 0.008, 0.17),
+    ModeSpec::new(16.9, 0.005, 0.13),
 ];
 
 /// Orchestral triangle: bent steel rod with dense, silvery, high-Q inharmonic bending and
 /// torsional modes that shimmer without a single dominant pitch.
 const TRIANGLE_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.00, 0.52, 2.8),
-    ModeSpec::new(1.41, 0.48, 2.5),
-    ModeSpec::new(1.73, 0.45, 2.2),
-    ModeSpec::new(2.24, 0.42, 1.9),
-    ModeSpec::new(2.65, 0.36, 1.6),
-    ModeSpec::new(3.16, 0.30, 1.3),
-    ModeSpec::new(3.74, 0.24, 1.05),
-    ModeSpec::new(4.47, 0.18, 0.85),
-    ModeSpec::new(5.29, 0.13, 0.65),
+    ModeSpec::new(1.000, 0.52, 2.80),
+    ModeSpec::new(1.003, 0.20, 2.60),
+    ModeSpec::new(1.410, 0.48, 2.50),
+    ModeSpec::new(1.415, 0.16, 2.30),
+    ModeSpec::new(1.730, 0.45, 2.20),
+    ModeSpec::new(2.240, 0.42, 1.90),
+    ModeSpec::new(2.650, 0.36, 1.60),
+    ModeSpec::new(3.160, 0.30, 1.30),
+    ModeSpec::new(3.740, 0.24, 1.05),
+    ModeSpec::new(4.470, 0.18, 0.85),
+    ModeSpec::new(4.483, 0.07, 0.78),
+    ModeSpec::new(5.290, 0.13, 0.65),
+    ModeSpec::new(6.210, 0.095, 0.50),
+    ModeSpec::new(7.340, 0.065, 0.40),
+    ModeSpec::new(8.620, 0.045, 0.32),
+    ModeSpec::new(10.20, 0.030, 0.25),
+    ModeSpec::new(12.10, 0.020, 0.19),
 ];
 
 const NO_FORMANTS: [(f32, f32, f32); 3] = [(0.0, 1.0, 0.0); 3];
@@ -193,12 +250,14 @@ const fn modal(
     modes: &'static [ModeSpec],
     mallet_hardness: f32,
     noise_amt: f32,
+    strike_position: f32,
     release_time: f32,
 ) -> SynthEngineKind {
     SynthEngineKind::ModalPercussion(ModalParams {
         modes,
         mallet_hardness,
         noise_amt,
+        strike_position,
         tremolo_hz: 0.0,
         tremolo_depth: 0.0,
         release_time,
@@ -243,7 +302,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Pipe,
         6.69,
         0.42,
-        0.04,
+        0.0,
         (55, 91),
         wind(
             WindType::FluteJet,
@@ -268,7 +327,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Pipe,
         6.94,
         0.44,
-        0.04,
+        0.0,
         (48, 84),
         wind(
             WindType::FluteJet,
@@ -327,7 +386,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Reed,
         1.77,
         0.34,
-        0.03,
+        0.0,
         (55, 96),
         wind(
             WindType::SingleReed,
@@ -357,7 +416,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Reed,
         1.88,
         0.34,
-        0.04,
+        0.0,
         (34, 77),
         wind(
             WindType::SingleReed,
@@ -512,7 +571,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Brass,
         2.81,
         0.36,
-        0.04,
+        0.0,
         (34, 74),
         wind(
             WindType::LipReed,
@@ -542,7 +601,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Brass,
         2.95,
         0.42,
-        0.06,
+        0.0,
         (34, 72),
         wind(
             WindType::LipReed,
@@ -646,7 +705,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Brass,
         11.72,
         0.38,
-        0.04,
+        0.0,
         (41, 77),
         wind(
             WindType::LipReed,
@@ -677,7 +736,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         2.02,
         0.44,
-        0.20,
+        0.0,
         (55, 98),
         bowed(
             0.64,
@@ -698,7 +757,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         2.21,
         0.44,
-        0.20,
+        0.0,
         (48, 84),
         bowed(
             0.62,
@@ -719,7 +778,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         2.18,
         0.44,
-        0.18,
+        0.0,
         (36, 76),
         bowed(
             0.65,
@@ -740,7 +799,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         3.50,
         0.40,
-        0.12,
+        0.0,
         (24, 60),
         bowed(
             0.68,
@@ -761,7 +820,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         10.03,
         0.34,
-        0.16,
+        0.0,
         (36, 96),
         bowed(
             0.80,
@@ -782,7 +841,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         5.83,
         0.48,
-        0.24,
+        0.0,
         (36, 96),
         bowed(
             0.40,
@@ -803,7 +862,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         4.42,
         0.34,
-        0.10,
+        0.0,
         (36, 76),
         plucked(
             0.32,
@@ -824,7 +883,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         5.83,
         0.34,
-        0.06,
+        0.0,
         (24, 60),
         plucked(
             0.35,
@@ -848,7 +907,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         0.44,
         0.0,
         (24, 48),
-        modal(CONCERT_BASS_DRUM_MODES, 0.28, 0.20, 2.6),
+        modal(CONCERT_BASS_DRUM_MODES, 0.28, 0.20, 0.20, 2.6),
     ),
     // 23: Concert Snare Drum — tight orchestral head with crisp snare wire buzz
     preset(
@@ -860,7 +919,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         0.34,
         0.0,
         (48, 76),
-        modal(CONCERT_SNARE_MODES, 0.92, 0.72, 0.22),
+        modal(CONCERT_SNARE_MODES, 0.92, 0.72, 0.28, 0.22),
     ),
     // 24: Tam-Tam (Orchestral Gong) — large bronze plate with slow shimmering wash
     preset(
@@ -872,7 +931,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         0.52,
         0.0,
         (28, 60),
-        modal(TAM_TAM_MODES, 0.32, 0.26, 5.5),
+        modal(TAM_TAM_MODES, 0.32, 0.26, 0.42, 5.5),
     ),
     // 25: Crotales (Antique Cymbals) — pure crystalline cast-bronze tuned discs
     preset(
@@ -884,7 +943,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         0.48,
         0.0,
         (72, 108),
-        modal(CROTALES_MODES, 0.95, 0.04, 3.8),
+        modal(CROTALES_MODES, 0.95, 0.04, 0.35, 3.8),
     ),
     // 26: Orchestral Chimes — symphonic tubular bells with long cathedral sustain
     preset(
@@ -896,7 +955,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         0.48,
         0.0,
         (48, 84),
-        modal(ORCHESTRAL_CHIMES_MODES, 0.74, 0.06, 3.0),
+        modal(ORCHESTRAL_CHIMES_MODES, 0.74, 0.06, 0.38, 3.0),
     ),
     // 27: Orchestral Triangle — bent steel rod, silvery shimmering high-Q modes
     preset(
@@ -908,6 +967,6 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         0.46,
         0.0,
         (76, 108),
-        modal(TRIANGLE_MODES, 1.0, 0.08, 2.4),
+        modal(TRIANGLE_MODES, 1.0, 0.08, 0.45, 2.4),
     ),
 ];

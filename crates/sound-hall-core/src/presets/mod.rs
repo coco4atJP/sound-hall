@@ -215,6 +215,33 @@ mod tests {
     }
 
     #[test]
+    fn physical_modeling_presets_have_no_default_chorus() {
+        let mut checked = 0;
+        for p in all_bank_presets() {
+            if p.patch.is_physical_modeling() {
+                checked += 1;
+                assert_eq!(
+                    p.default_chorus, 0.0,
+                    "physical-modeling preset bank {} program {} ({} {}) must have default_chorus == 0",
+                    p.bank, p.program, p.name_en, p.name_ja
+                );
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn synth_organ_and_electric_presets_keep_default_chorus() {
+        // Chorus remains part of the intended character for synth/organ/electric presets.
+        assert!(get_preset(4).default_chorus > 0.0); // Electric Piano 1 (Fm4Op)
+        assert!(get_preset(5).default_chorus > 0.0); // Electric Piano 2 (Fm4Op)
+        assert!(get_preset(16).default_chorus > 0.0); // Drawbar Organ (AdditiveOrgan)
+        assert!(get_preset(89).default_chorus > 0.0); // Pad 2 (Warm) (FormantSubtractive)
+        assert!(get_bank_preset(JAZZ_BANK, 1).default_chorus > 0.0); // Wurlitzer 200A
+        assert!(get_bank_preset(JAZZ_BANK, 3).default_chorus > 0.0); // Jazz Organ
+    }
+
+    #[test]
     fn preset_table_indices_are_contiguous() {
         for (i, p) in ALL_PRESETS.iter().enumerate() {
             assert_eq!(p.program as usize, i);

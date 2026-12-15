@@ -138,7 +138,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Piano,
         2.88,
         0.24,
-        0.04,
+        0.0,
         (21, 108),
         SynthEngineKind::HammeredString(HammeredParams {
             unison_count: 3,
@@ -232,7 +232,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Piano,
         3.95,
         0.14,
-        0.08,
+        0.0,
         (29, 89),
         plucked(
             0.08,
@@ -256,7 +256,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Guitar,
         5.64,
         0.24,
-        0.10,
+        0.0,
         (40, 86),
         plucked(
             0.34,
@@ -371,7 +371,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Bass,
         4.12,
         0.14,
-        0.06,
+        0.0,
         (28, 67),
         plucked(
             0.16,
@@ -395,7 +395,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Brass,
         3.20,
         0.34,
-        0.04,
+        0.0,
         (48, 86),
         wind(
             WindType::LipReed,
@@ -591,7 +591,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Reed,
         2.78,
         0.36,
-        0.06,
+        0.0,
         (44, 76),
         wind(
             WindType::SingleReed,
@@ -621,7 +621,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Reed,
         2.88,
         0.26,
-        0.04,
+        0.0,
         (49, 81),
         wind(
             WindType::SingleReed,
@@ -651,7 +651,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Reed,
         1.79,
         0.30,
-        0.04,
+        0.0,
         (50, 91),
         wind(
             WindType::SingleReed,
@@ -681,7 +681,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Pipe,
         5.96,
         0.32,
-        0.05,
+        0.0,
         (60, 96),
         wind(
             WindType::FluteJet,
@@ -729,7 +729,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::ChromaticPercussion,
         2.51,
         0.34,
-        0.08,
+        0.0,
         (53, 89),
         SynthEngineKind::ModalPercussion(ModalParams {
             modes: JAZZ_VIBES_MOTOR_MODES,

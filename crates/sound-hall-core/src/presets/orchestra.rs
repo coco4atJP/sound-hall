@@ -241,7 +241,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Pipe,
         6.69,
         0.42,
-        0.04,
+        0.0,
         (55, 91),
         wind(
             WindType::FluteJet,
@@ -266,7 +266,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Pipe,
         6.94,
         0.44,
-        0.04,
+        0.0,
         (48, 84),
         wind(
             WindType::FluteJet,
@@ -325,7 +325,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Reed,
         1.77,
         0.34,
-        0.03,
+        0.0,
         (55, 96),
         wind(
             WindType::SingleReed,
@@ -355,7 +355,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Reed,
         1.88,
         0.34,
-        0.04,
+        0.0,
         (34, 77),
         wind(
             WindType::SingleReed,
@@ -510,7 +510,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Brass,
         2.81,
         0.36,
-        0.04,
+        0.0,
         (34, 74),
         wind(
             WindType::LipReed,
@@ -540,7 +540,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Brass,
         2.95,
         0.42,
-        0.06,
+        0.0,
         (34, 72),
         wind(
             WindType::LipReed,
@@ -644,7 +644,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Brass,
         11.72,
         0.38,
-        0.04,
+        0.0,
         (41, 77),
         wind(
             WindType::LipReed,
@@ -675,7 +675,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         2.02,
         0.44,
-        0.20,
+        0.0,
         (55, 98),
         bowed(
             0.64,
@@ -696,7 +696,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         2.21,
         0.44,
-        0.20,
+        0.0,
         (48, 84),
         bowed(
             0.62,
@@ -717,7 +717,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         2.18,
         0.44,
-        0.18,
+        0.0,
         (36, 76),
         bowed(
             0.65,
@@ -738,7 +738,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         3.50,
         0.40,
-        0.12,
+        0.0,
         (24, 60),
         bowed(
             0.68,
@@ -759,7 +759,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         10.03,
         0.34,
-        0.16,
+        0.0,
         (36, 96),
         bowed(
             0.80,
@@ -780,7 +780,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         5.83,
         0.48,
-        0.24,
+        0.0,
         (36, 96),
         bowed(
             0.40,
@@ -801,7 +801,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         4.42,
         0.34,
-        0.10,
+        0.0,
         (36, 76),
         plucked(
             0.32,
@@ -822,7 +822,7 @@ pub static ORCHESTRA_PRESETS: [PresetMetadata; ORCHESTRA_COUNT] = [
         GmFamily::Strings,
         5.83,
         0.34,
-        0.06,
+        0.0,
         (24, 60),
         plucked(
             0.35,

@@ -222,7 +222,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 3.70,
         default_reverb: 0.28,
-        default_chorus: 0.10,
+        default_chorus: 0.0,
         pitch_range: (40, 91),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.18,
@@ -249,7 +249,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 4.43,
         default_reverb: 0.26,
-        default_chorus: 0.12,
+        default_chorus: 0.0,
         pitch_range: (40, 88),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.32,
@@ -276,7 +276,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 3.72,
         default_reverb: 0.30,
-        default_chorus: 0.42,
+        default_chorus: 0.0,
         pitch_range: (40, 91),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.16,
@@ -303,7 +303,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 7.95,
         default_reverb: 0.18,
-        default_chorus: 0.10,
+        default_chorus: 0.0,
         pitch_range: (40, 84),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.14,
@@ -330,7 +330,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 1.53,
         default_reverb: 0.28,
-        default_chorus: 0.12,
+        default_chorus: 0.0,
         pitch_range: (40, 91),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.16,
@@ -357,7 +357,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 1.40,
         default_reverb: 0.28,
-        default_chorus: 0.15,
+        default_chorus: 0.0,
         pitch_range: (36, 91),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.13,
@@ -384,7 +384,7 @@ pub const PRESETS_16_31: [PresetMetadata; 16] = [
         family: GmFamily::Guitar,
         gain: 3.80,
         default_reverb: 0.36,
-        default_chorus: 0.25,
+        default_chorus: 0.0,
         pitch_range: (48, 96),
         patch: SynthEngineKind::PluckedString(PluckedParams {
             pick_pos: 0.45,

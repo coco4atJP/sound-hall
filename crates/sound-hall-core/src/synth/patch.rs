@@ -167,6 +167,9 @@ pub struct ModalParams {
     pub modes: &'static [ModeSpec],
     pub mallet_hardness: f32,
     pub noise_amt: f32,
+    /// Strike position on the resonator: `0.0` = centre (neutral), `1.0` = rim/edge.
+    /// Off-centre strikes suppress modes whose nodal lines pass through the strike point.
+    pub strike_position: f32,
     pub tremolo_hz: f32,
     pub tremolo_depth: f32,
     pub release_time: f32,

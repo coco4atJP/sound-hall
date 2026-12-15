@@ -25,18 +25,30 @@ pub const JAZZ_COUNT: usize = 24;
 
 const NO_FORMANTS: [(f32, f32, f32); 3] = [(0.0, 1.0, 0.0); 3];
 
-/// Aluminum vibraphone bar modes for warm yarn-mallet ballad playing (motor on).
+/// Aluminum vibraphone bar modes for warm yarn-mallet ballad playing (motor on):
+/// tuned bar partials 1 : 3.99 : 9.42 : 15.8 : 22.4 with a resonator octave and a slight
+/// doublet split on the second partial.
 const JAZZ_VIBES_MOTOR_MODES: &[ModeSpec] = &[
     ModeSpec::new(1.0, 1.0, 1.85),
+    ModeSpec::new(2.0, 0.030, 1.35),
     ModeSpec::new(3.99, 0.24, 0.62),
+    ModeSpec::new(3.993, 0.05, 0.58),
     ModeSpec::new(9.42, 0.06, 0.20),
+    ModeSpec::new(15.8, 0.025, 0.11),
+    ModeSpec::new(22.4, 0.012, 0.065),
+    ModeSpec::new(29.6, 0.006, 0.040),
 ];
 
 /// Aluminum vibraphone bar modes for harder 4-mallet modern jazz playing (motor off).
 const JAZZ_VIBES_DRY_MODES: &[ModeSpec] = &[
     ModeSpec::new(1.0, 1.0, 1.55),
+    ModeSpec::new(2.0, 0.04, 1.10),
     ModeSpec::new(3.99, 0.34, 0.56),
+    ModeSpec::new(3.993, 0.06, 0.52),
     ModeSpec::new(9.42, 0.11, 0.22),
+    ModeSpec::new(15.8, 0.04, 0.12),
+    ModeSpec::new(22.4, 0.02, 0.07),
+    ModeSpec::new(29.6, 0.010, 0.043),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -735,6 +747,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
             modes: JAZZ_VIBES_MOTOR_MODES,
             mallet_hardness: 0.46,
             noise_amt: 0.035,
+            strike_position: 0.25,
             tremolo_hz: 5.4,
             tremolo_depth: 0.42,
             release_time: 0.52,
@@ -755,6 +768,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
             modes: JAZZ_VIBES_DRY_MODES,
             mallet_hardness: 0.72,
             noise_amt: 0.06,
+            strike_position: 0.25,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.36,

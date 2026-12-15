@@ -2,75 +2,172 @@ use crate::dsp::modal::ModeSpec;
 use crate::synth::drum::{DrumModelKind, DrumPatch};
 
 const SIDESTICK_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.025),
+    ModeSpec::new(1.00, 1.00, 0.025),
     ModeSpec::new(2.38, 0.55, 0.015),
+    ModeSpec::new(3.45, 0.30, 0.011),
     ModeSpec::new(4.10, 0.25, 0.009),
+    ModeSpec::new(5.62, 0.14, 0.0065),
+    ModeSpec::new(7.40, 0.07, 0.0048),
+    ModeSpec::new(9.65, 0.035, 0.0035),
 ];
 
 const RIDE_BELL_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 0.90, 0.42),
-    ModeSpec::new(1.52, 0.55, 0.34),
-    ModeSpec::new(2.41, 0.42, 0.26),
-    ModeSpec::new(3.87, 0.24, 0.18),
+    // Cast-bronze ride bell: inharmonic gong/bell partials with two beating doublets
+    // (1.000/1.0035 and 1.52/1.526) for the characteristic shimmering ping.
+    ModeSpec::new(1.000, 0.90, 0.420),
+    ModeSpec::new(1.0035, 0.30, 0.400),
+    ModeSpec::new(1.520, 0.55, 0.340),
+    ModeSpec::new(1.526, 0.18, 0.310),
+    ModeSpec::new(2.410, 0.42, 0.260),
+    ModeSpec::new(2.414, 0.14, 0.240),
+    ModeSpec::new(3.870, 0.24, 0.180),
+    ModeSpec::new(4.620, 0.16, 0.140),
+    ModeSpec::new(5.950, 0.12, 0.105),
+    ModeSpec::new(7.180, 0.085, 0.080),
+    ModeSpec::new(8.620, 0.060, 0.060),
+    ModeSpec::new(10.30, 0.042, 0.046),
+    ModeSpec::new(12.40, 0.028, 0.034),
+    ModeSpec::new(14.80, 0.018, 0.025),
+    ModeSpec::new(17.70, 0.012, 0.018),
 ];
 
 const COWBELL_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 0.95, 0.14),
-    ModeSpec::new(1.48, 0.80, 0.11),
-    ModeSpec::new(2.65, 0.20, 0.05),
+    // Stamped steel cowbell: classic ~1 : 1.48 : 2.65 partials with inharmonic upper modes
+    // and close doublets (1.000/1.004, 1.48/1.486, 2.65/2.657) that give dry beating.
+    ModeSpec::new(1.000, 0.95, 0.140),
+    ModeSpec::new(1.004, 0.28, 0.130),
+    ModeSpec::new(1.480, 0.80, 0.110),
+    ModeSpec::new(1.486, 0.22, 0.100),
+    ModeSpec::new(2.180, 0.24, 0.075),
+    ModeSpec::new(2.650, 0.20, 0.050),
+    ModeSpec::new(2.657, 0.09, 0.047),
+    ModeSpec::new(3.360, 0.11, 0.035),
+    ModeSpec::new(4.120, 0.075, 0.026),
+    ModeSpec::new(5.050, 0.050, 0.019),
+    ModeSpec::new(6.180, 0.032, 0.014),
+    ModeSpec::new(7.550, 0.020, 0.010),
 ];
 
 const BONGO_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.12),
-    ModeSpec::new(1.58, 0.42, 0.07),
-    ModeSpec::new(2.18, 0.18, 0.04),
+    // Small high-tension circular membrane: Bessel mode series with fast upper-head decay.
+    ModeSpec::new(1.00, 1.00, 0.120),
+    ModeSpec::new(1.50, 0.40, 0.085),
+    ModeSpec::new(1.59, 0.42, 0.070),
+    ModeSpec::new(2.14, 0.24, 0.055),
+    ModeSpec::new(2.30, 0.16, 0.045),
+    ModeSpec::new(2.65, 0.14, 0.035),
+    ModeSpec::new(2.92, 0.10, 0.028),
+    ModeSpec::new(3.16, 0.07, 0.022),
+    ModeSpec::new(3.60, 0.045, 0.017),
+    ModeSpec::new(4.23, 0.028, 0.013),
 ];
 
 const CONGA_MUTE_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.055),
-    ModeSpec::new(1.62, 0.35, 0.030),
+    ModeSpec::new(1.00, 1.00, 0.055),
+    ModeSpec::new(1.59, 0.35, 0.036),
+    ModeSpec::new(2.14, 0.20, 0.026),
+    ModeSpec::new(2.30, 0.13, 0.021),
+    ModeSpec::new(2.65, 0.10, 0.016),
+    ModeSpec::new(3.16, 0.06, 0.012),
+    ModeSpec::new(3.60, 0.035, 0.009),
+    ModeSpec::new(4.23, 0.020, 0.007),
 ];
 
 const CONGA_OPEN_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.24),
-    ModeSpec::new(1.56, 0.44, 0.12),
-    ModeSpec::new(2.14, 0.20, 0.07),
+    ModeSpec::new(1.00, 1.00, 0.240),
+    ModeSpec::new(1.50, 0.38, 0.160),
+    ModeSpec::new(1.59, 0.44, 0.120),
+    ModeSpec::new(2.14, 0.22, 0.090),
+    ModeSpec::new(2.30, 0.14, 0.075),
+    ModeSpec::new(2.65, 0.14, 0.060),
+    ModeSpec::new(2.92, 0.10, 0.048),
+    ModeSpec::new(3.16, 0.07, 0.038),
+    ModeSpec::new(3.60, 0.045, 0.029),
+    ModeSpec::new(4.23, 0.028, 0.022),
 ];
 
 const TIMBALE_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.28),
-    ModeSpec::new(1.74, 0.48, 0.16),
-    ModeSpec::new(2.68, 0.24, 0.09),
+    // Membrane modes plus the bright metal-shell pair (1.74, 2.68) of the timbale bowl.
+    ModeSpec::new(1.00, 1.00, 0.280),
+    ModeSpec::new(1.59, 0.48, 0.160),
+    ModeSpec::new(1.74, 0.30, 0.130),
+    ModeSpec::new(2.14, 0.24, 0.100),
+    ModeSpec::new(2.30, 0.16, 0.085),
+    ModeSpec::new(2.68, 0.24, 0.090),
+    ModeSpec::new(2.92, 0.12, 0.070),
+    ModeSpec::new(3.16, 0.085, 0.055),
+    ModeSpec::new(3.60, 0.055, 0.042),
+    ModeSpec::new(4.23, 0.032, 0.032),
 ];
 
 const DRUM_AGOGO_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.24),
-    ModeSpec::new(1.54, 0.42, 0.14),
-    ModeSpec::new(2.88, 0.20, 0.08),
+    // Paired steel agogo bells: inharmonic partials with close beating doublets on the
+    // fundamental (1.000/1.004) and second mode (1.54/1.546).
+    ModeSpec::new(1.000, 1.00, 0.240),
+    ModeSpec::new(1.004, 0.30, 0.220),
+    ModeSpec::new(1.540, 0.42, 0.140),
+    ModeSpec::new(1.546, 0.15, 0.130),
+    ModeSpec::new(2.880, 0.20, 0.080),
+    ModeSpec::new(2.887, 0.08, 0.074),
+    ModeSpec::new(3.650, 0.12, 0.052),
+    ModeSpec::new(4.320, 0.085, 0.038),
+    ModeSpec::new(5.180, 0.058, 0.028),
+    ModeSpec::new(6.150, 0.038, 0.021),
+    ModeSpec::new(7.320, 0.024, 0.015),
+    ModeSpec::new(8.700, 0.015, 0.011),
 ];
 
 const CLAVES_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.032),
+    // Dense hardwood rod: fundamental and fast-decaying upper bar modes.
+    ModeSpec::new(1.00, 1.00, 0.032),
     ModeSpec::new(2.12, 0.25, 0.015),
+    ModeSpec::new(3.48, 0.12, 0.009),
+    ModeSpec::new(5.02, 0.055, 0.006),
+    ModeSpec::new(6.75, 0.028, 0.004),
+    ModeSpec::new(8.90, 0.014, 0.0028),
 ];
 
 const WOOD_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.048),
+    ModeSpec::new(1.00, 1.00, 0.048),
     ModeSpec::new(2.45, 0.32, 0.024),
     ModeSpec::new(4.10, 0.12, 0.012),
+    ModeSpec::new(5.88, 0.065, 0.008),
+    ModeSpec::new(7.62, 0.035, 0.0055),
+    ModeSpec::new(9.55, 0.020, 0.0040),
+    ModeSpec::new(11.80, 0.011, 0.0028),
+    ModeSpec::new(14.30, 0.006, 0.0020),
 ];
 
 const TRIANGLE_MUTE_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 0.85, 0.055),
-    ModeSpec::new(2.11, 0.65, 0.042),
-    ModeSpec::new(3.47, 0.45, 0.030),
+    // Bent steel rod: inharmonic bending/torsional modes, damped quickly when muted, with
+    // close beating doublets (1.000/1.0035 and 2.11/2.115).
+    ModeSpec::new(1.000, 0.85, 0.055),
+    ModeSpec::new(1.0035, 0.25, 0.052),
+    ModeSpec::new(2.110, 0.65, 0.042),
+    ModeSpec::new(2.115, 0.18, 0.039),
+    ModeSpec::new(3.470, 0.45, 0.030),
+    ModeSpec::new(4.020, 0.26, 0.023),
+    ModeSpec::new(5.120, 0.18, 0.017),
+    ModeSpec::new(6.350, 0.11, 0.012),
+    ModeSpec::new(7.800, 0.065, 0.009),
+    ModeSpec::new(9.450, 0.038, 0.0065),
+    ModeSpec::new(11.40, 0.022, 0.0048),
 ];
 
 const TRIANGLE_OPEN_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 0.85, 0.85),
-    ModeSpec::new(2.11, 0.65, 0.62),
-    ModeSpec::new(3.47, 0.45, 0.45),
-    ModeSpec::new(5.12, 0.25, 0.28),
+    ModeSpec::new(1.000, 0.85, 0.850),
+    ModeSpec::new(1.0035, 0.24, 0.800),
+    ModeSpec::new(2.110, 0.65, 0.620),
+    ModeSpec::new(2.115, 0.18, 0.580),
+    ModeSpec::new(3.470, 0.45, 0.450),
+    ModeSpec::new(4.020, 0.28, 0.360),
+    ModeSpec::new(5.120, 0.25, 0.280),
+    ModeSpec::new(6.350, 0.16, 0.210),
+    ModeSpec::new(7.800, 0.10, 0.160),
+    ModeSpec::new(9.450, 0.06, 0.120),
+    ModeSpec::new(11.40, 0.036, 0.090),
+    ModeSpec::new(13.70, 0.021, 0.070),
+    ModeSpec::new(16.40, 0.012, 0.052),
 ];
 
 /// All 47 General MIDI Standard Percussion Kit instruments (MIDI notes 35..=81).
@@ -117,6 +214,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: SIDESTICK_MODES,
             hardness: 0.95,
             noise_amt: 0.28,
+            strike_position: 0.30,
             gain: 1.1,
         },
     },
@@ -363,6 +461,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: RIDE_BELL_MODES,
             hardness: 0.95,
             noise_amt: 0.08,
+            strike_position: 0.28,
             gain: 1.0,
         },
     },
@@ -410,6 +509,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: COWBELL_MODES,
             hardness: 0.92,
             noise_amt: 0.12,
+            strike_position: 0.30,
             gain: 1.05,
         },
     },
@@ -470,6 +570,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: BONGO_MODES,
             hardness: 0.72,
             noise_amt: 0.14,
+            strike_position: 0.22,
             gain: 1.15,
         },
     },
@@ -485,6 +586,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: BONGO_MODES,
             hardness: 0.65,
             noise_amt: 0.14,
+            strike_position: 0.22,
             gain: 1.15,
         },
     },
@@ -500,6 +602,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: CONGA_MUTE_MODES,
             hardness: 0.78,
             noise_amt: 0.22,
+            strike_position: 0.18,
             gain: 1.15,
         },
     },
@@ -515,6 +618,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: CONGA_OPEN_MODES,
             hardness: 0.62,
             noise_amt: 0.14,
+            strike_position: 0.18,
             gain: 1.15,
         },
     },
@@ -530,6 +634,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: CONGA_OPEN_MODES,
             hardness: 0.56,
             noise_amt: 0.12,
+            strike_position: 0.18,
             gain: 1.15,
         },
     },
@@ -545,6 +650,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: TIMBALE_MODES,
             hardness: 0.88,
             noise_amt: 0.16,
+            strike_position: 0.22,
             gain: 1.1,
         },
     },
@@ -560,6 +666,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: TIMBALE_MODES,
             hardness: 0.84,
             noise_amt: 0.15,
+            strike_position: 0.22,
             gain: 1.1,
         },
     },
@@ -575,6 +682,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: DRUM_AGOGO_MODES,
             hardness: 0.94,
             noise_amt: 0.08,
+            strike_position: 0.30,
             gain: 1.05,
         },
     },
@@ -590,6 +698,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: DRUM_AGOGO_MODES,
             hardness: 0.92,
             noise_amt: 0.08,
+            strike_position: 0.30,
             gain: 1.05,
         },
     },
@@ -699,6 +808,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: CLAVES_MODES,
             hardness: 0.96,
             noise_amt: 0.12,
+            strike_position: 0.35,
             gain: 1.05,
         },
     },
@@ -714,6 +824,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: WOOD_MODES,
             hardness: 0.94,
             noise_amt: 0.16,
+            strike_position: 0.35,
             gain: 1.1,
         },
     },
@@ -729,6 +840,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: WOOD_MODES,
             hardness: 0.92,
             noise_amt: 0.16,
+            strike_position: 0.35,
             gain: 1.1,
         },
     },
@@ -774,6 +886,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: TRIANGLE_MUTE_MODES,
             hardness: 0.96,
             noise_amt: 0.05,
+            strike_position: 0.40,
             gain: 0.95,
         },
     },
@@ -789,6 +902,7 @@ pub const GM_DRUMS: [DrumPatch; 47] = [
             modes: TRIANGLE_OPEN_MODES,
             hardness: 0.96,
             noise_amt: 0.05,
+            strike_position: 0.40,
             gain: 0.95,
         },
     },

@@ -566,7 +566,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         GmFamily::Brass,
         4.88,
         0.30,
-        0.20,
+        0.0, // physical-modeling preset (WindBore section): no default chorus (#9)
         (36, 88),
         SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::LipReed,

@@ -184,7 +184,8 @@ pub const PRESETS_56_79: [PresetMetadata; 24] = [
         family: GmFamily::Brass,
         gain: 2.33,
         default_reverb: 0.34,
-        default_chorus: 0.24,
+        // Physical-modeling preset (WindBore section): no default chorus (#9).
+        default_chorus: 0.0,
         pitch_range: (36, 88),
         patch: SynthEngineKind::WindBore(WindParams {
             wind_type: WindType::LipReed,

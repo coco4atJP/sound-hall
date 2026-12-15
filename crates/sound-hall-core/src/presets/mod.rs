@@ -233,7 +233,8 @@ mod tests {
     #[test]
     fn synth_organ_and_electric_presets_keep_default_chorus() {
         // Chorus remains part of the intended character for synth/organ/electric presets.
-        assert!(get_preset(4).default_chorus > 0.0); // Electric Piano 1 (Fm4Op)
+        // Electric Piano 1 is ModalPercussion since #13, so it follows the
+        // physical-modeling no-default-chorus rule above.
         assert!(get_preset(5).default_chorus > 0.0); // Electric Piano 2 (Fm4Op)
         assert!(get_preset(16).default_chorus > 0.0); // Drawbar Organ (AdditiveOrgan)
         assert!(get_preset(89).default_chorus > 0.0); // Pad 2 (Warm) (FormantSubtractive)

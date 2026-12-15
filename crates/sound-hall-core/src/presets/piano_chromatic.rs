@@ -231,12 +231,15 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         family: GmFamily::Piano,
         gain: 2.10,
         default_reverb: 0.28,
-        default_chorus: 0.42,
+        // Physical-modeling preset (ModalPercussion): no default chorus (#9);
+        // chorus is available via explicit CC93.
+        default_chorus: 0.0,
         pitch_range: (28, 103),
         patch: SynthEngineKind::ModalPercussion(ModalParams {
             modes: RHODES_TINE_MODES,
             mallet_hardness: 0.68,
             noise_amt: 0.06,
+            strike_position: 0.0,
             tremolo_hz: 4.8,
             tremolo_depth: 0.18,
             release_time: 0.35,

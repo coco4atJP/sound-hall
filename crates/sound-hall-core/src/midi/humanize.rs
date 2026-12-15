@@ -92,6 +92,8 @@ const PHRASE_GAP_SEC: f64 = 0.8;
 const PHRASE_EXPR_DEPTH: f64 = 0.15;
 /// Approximate spacing of inserted CC11 events (one per ~150 ms during phrases).
 const CC_STEP_SEC: f64 = 0.15;
+/// Additional interior samples beyond phrase boundaries, per MIDI channel per song.
+const MAX_INTERIOR_CC_PER_CHANNEL: usize = 8192;
 
 /// SplitMix64: tiny, fast, self-contained deterministic PRNG (no dependencies).
 struct SplitMix64 {
@@ -468,24 +470,18 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
             phrases.push((start, end));
         }
 
+        let mut interior_remaining = MAX_INTERIOR_CC_PER_CHANNEL;
         for (phrase_start, phrase_end) in phrases {
             let phrase_end = phrase_end.max(phrase_start);
             let dur = phrase_end - phrase_start;
             let depth = PHRASE_EXPR_DEPTH * amount;
-
-            let mut sample_times: Vec<f64> = Vec::new();
-            if dur > 1e-9 {
-                let steps = ((dur / CC_STEP_SEC).floor() as usize).min(8192);
-                for k in 0..=steps {
-                    let t = phrase_start + k as f64 * CC_STEP_SEC.max(dur / 8192.0);
-                    if t < phrase_end - 1e-6 {
-                        sample_times.push(t);
-                    }
-                }
-                sample_times.push(phrase_end);
-            } else {
-                sample_times.push(phrase_start);
-            }
+            let steps = ((dur / CC_STEP_SEC).ceil() as usize)
+                .saturating_sub(1)
+                .min(interior_remaining);
+            interior_remaining -= steps;
+            let spacing = CC_STEP_SEC.max(dur / (steps + 1) as f64);
+            let sample_times = std::iter::once(phrase_start)
+                .chain((1..=steps).map(|k| phrase_start + k as f64 * spacing));
 
             for t in sample_times {
                 let u = if dur > 1e-9 {
@@ -1130,6 +1126,28 @@ mod tests {
         assert!((ons[1].2 - ons[0].2 - 0.007).abs() < 1e-9);
         for (on, off) in ons.iter().zip(offs.iter()) {
             assert!((off.1 - on.2 - 0.05).abs() < 1e-9);
+        }
+    }
+    #[test]
+    fn long_phrases_share_an_interior_budget_but_all_retain_boundaries() {
+        let mut events = Vec::new();
+        for i in 0..5 {
+            let start = i as f64 * 3000.0;
+            events.push(on(0, 60, 100, start));
+            events.push(off(0, 60, start + 2500.0));
+        }
+        let out = humanize_song(&make_song(events), &HumanizeConfig::default());
+        let expression = cc11_events(&out, 0);
+        assert!(expression.len() <= MAX_INTERIOR_CC_PER_CHANNEL + 10);
+        for (_, _, start) in note_ons(&out, 0) {
+            assert!(expression
+                .iter()
+                .any(|&(time, value)| time == start && value < 127));
+        }
+        for (_, end) in note_offs(&out, 0) {
+            assert!(expression
+                .iter()
+                .any(|&(time, value)| time == end && value == 127));
         }
     }
 }

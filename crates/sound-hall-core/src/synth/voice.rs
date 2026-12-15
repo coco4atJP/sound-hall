@@ -1,8 +1,8 @@
-use std::f32::consts::PI;
+use std::f32::consts::{PI, SQRT_2};
 
-use crate::dsp::envelope::{Adsr, AdsrParams, Lfo};
+use crate::dsp::envelope::{Adsr, AdsrParams, HumanVibrato, Lfo};
 use crate::dsp::filter::{FormantBank, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
-use crate::dsp::math::{flush_denormal, midi_to_hz, soft_limit, Rng};
+use crate::dsp::math::{equal_power_pan, flush_denormal, midi_to_hz, soft_limit, Rng};
 use crate::dsp::modal::ModalBank;
 use crate::dsp::oscillator::{PolyBlepOsc, Waveform};
 use crate::dsp::radiator::BodyKind;
@@ -52,6 +52,29 @@ fn velocity_exponent(patch: &SynthEngineKind) -> f32 {
     }
 }
 
+/// Maximum number of players in one wind section.
+const MAX_WIND_SECTION_VOICES: usize = 8;
+/// Time between the first and last entrance of a wind section (seconds).
+const WIND_SECTION_ONSET_SPREAD_SEC: f32 = 0.018;
+/// Fade-in time of each section player after its staggered entrance (seconds).
+const WIND_SECTION_ONSET_FADE_SEC: f32 = 0.012;
+
+/// One player of a wind section: own bore model, tuning, vibrato and stage position.
+struct WindSectionPlayer {
+    model: Box<WindBoreModel>,
+    vibrato: HumanVibrato,
+    detune: f32,
+    onset_samples: f32,
+    elapsed_samples: f32,
+    gain_l: f32,
+    gain_r: f32,
+}
+
+enum WindSource {
+    Solo(Box<WindBoreModel>),
+    Section(Vec<WindSectionPlayer>),
+}
+
 enum EngineRuntime {
     Plucked {
         params: PluckedParams,
@@ -74,7 +97,7 @@ enum EngineRuntime {
     },
     Wind {
         params: WindParams,
-        model: Box<WindBoreModel>,
+        source: WindSource,
         drone: Option<Box<WindBoreModel>>,
         adsr: Adsr,
         vib_lfo: Lfo,
@@ -334,9 +357,62 @@ impl Voice {
                     } else {
                         None
                     };
-                    EngineRuntime::Wind {
-                        params: p,
-                        model: Box::new(WindBoreModel::new(
+                    let section_count = (p.section_voices as usize).min(MAX_WIND_SECTION_VOICES);
+                    let source = if section_count > 1 {
+                        let mut rng = Rng::new(seed ^ 0x5EC7_10AA);
+                        let spread_cents = p.section_detune_cents.max(0.0);
+                        let mut players = Vec::with_capacity(section_count);
+                        for i in 0..section_count {
+                            // Symmetric stage position from left (-1) to right (+1).
+                            let pos = i as f32 / (section_count - 1) as f32 * 2.0 - 1.0;
+                            // Symmetric pitch spread across the section with a little jitter.
+                            let jitter = 0.85 + 0.30 * rng.next_f32_unipolar();
+                            let cents = pos * 0.5 * spread_cents * jitter;
+                            // Staggered entrances: players do not start in perfect phase or
+                            // timing, so the section blooms instead of clicking in unison.
+                            let onset_ms = if i == 0 {
+                                0.0
+                            } else {
+                                (i as f32 / (section_count - 1) as f32)
+                                    * WIND_SECTION_ONSET_SPREAD_SEC
+                                    * 1000.0
+                                    + 1.5 * rng.next_f32_unipolar()
+                            };
+                            // Equal-power placement across the stage, scaled so a centre
+                            // player has unity gain on both channels.
+                            let pan = 0.5 + pos * 0.35;
+                            let (pl, pr) = equal_power_pan(pan);
+                            let vib_rate = p.vibrato_rate * (0.94 + 0.12 * rng.next_f32_unipolar());
+                            players.push(WindSectionPlayer {
+                                model: Box::new(WindBoreModel::new(
+                                    p.wind_type,
+                                    sr,
+                                    p.cylindrical_odd,
+                                    p.breath_noise,
+                                    p.brightness,
+                                    p.scoop_cents,
+                                    p.scoop_time,
+                                    p.formant,
+                                    p.formant_mix,
+                                    p.voicing,
+                                    seed ^ ((i as u64 + 1) * 0x2545_F491),
+                                )),
+                                vibrato: HumanVibrato::new(
+                                    vib_rate,
+                                    0.14,
+                                    0.22,
+                                    seed ^ ((i as u64 + 1) * 0x9E37_79B9),
+                                ),
+                                detune: 2.0_f32.powf(cents / 1200.0),
+                                onset_samples: onset_ms.max(0.0) * 0.001 * sr,
+                                elapsed_samples: 0.0,
+                                gain_l: pl * SQRT_2,
+                                gain_r: pr * SQRT_2,
+                            });
+                        }
+                        WindSource::Section(players)
+                    } else {
+                        WindSource::Solo(Box::new(WindBoreModel::new(
                             p.wind_type,
                             sr,
                             p.cylindrical_odd,
@@ -348,7 +424,11 @@ impl Voice {
                             p.formant_mix,
                             p.voicing,
                             seed,
-                        )),
+                        )))
+                    };
+                    EngineRuntime::Wind {
+                        params: p,
+                        source,
                         drone,
                         adsr,
                         vib_lfo: Lfo::new(p.vibrato_rate, 0.14, 0.22),
@@ -673,7 +753,7 @@ impl Voice {
             }
             EngineRuntime::Wind {
                 params,
-                model,
+                source,
                 drone,
                 adsr,
                 vib_lfo,
@@ -682,17 +762,44 @@ impl Voice {
                 if adsr.is_finished() {
                     self.finished = true;
                 }
-                let vib_cents =
-                    vib_lfo.next_sine(sr) * (params.vibrato_depth_cents + mod_wheel * 24.0);
-                let f = freq * 2.0_f32.powf(vib_cents / 1200.0);
-                let mut s = model.next_sample(f, sr, env, vel) * env;
-                if let Some(d) = drone {
-                    // Bagpipe octave-below / fifth drone
-                    let drone_hz = (midi_to_hz(48.0)).min(f * 0.5).max(55.0);
-                    let d_out = d.next_sample(drone_hz, sr, env * 0.65, 0.7);
-                    s = s * 0.78 + d_out * 0.35 * env;
+                match source {
+                    WindSource::Solo(model) => {
+                        let vib_cents =
+                            vib_lfo.next_sine(sr) * (params.vibrato_depth_cents + mod_wheel * 24.0);
+                        let f = freq * 2.0_f32.powf(vib_cents / 1200.0);
+                        let mut s = model.next_sample(f, sr, env, vel) * env;
+                        if let Some(d) = drone {
+                            // Bagpipe octave-below / fifth drone
+                            let drone_hz = (midi_to_hz(48.0)).min(f * 0.5).max(55.0);
+                            let d_out = d.next_sample(drone_hz, sr, env * 0.65, 0.7);
+                            s = s * 0.78 + d_out * 0.35 * env;
+                        }
+                        (s, s)
+                    }
+                    WindSource::Section(players) => {
+                        let depth = params.vibrato_depth_cents + mod_wheel * 24.0;
+                        let fade_samples = WIND_SECTION_ONSET_FADE_SEC * sr.max(8000.0);
+                        let norm = 1.0 / (players.len() as f32).sqrt();
+                        let mut sum_l = 0.0_f32;
+                        let mut sum_r = 0.0_f32;
+                        for player in players.iter_mut() {
+                            player.elapsed_samples += 1.0;
+                            let gate = ((player.elapsed_samples - player.onset_samples)
+                                / fade_samples)
+                                .clamp(0.0, 1.0);
+                            if gate <= 0.0 {
+                                continue;
+                            }
+                            let vib_cents = player.vibrato.next(sr) * depth;
+                            let f = freq * player.detune * 2.0_f32.powf(vib_cents / 1200.0);
+                            let player_env = env * gate;
+                            let s = player.model.next_sample(f, sr, player_env, vel) * player_env;
+                            sum_l += s * player.gain_l;
+                            sum_r += s * player.gain_r;
+                        }
+                        (sum_l * norm, sum_r * norm)
+                    }
                 }
-                (s, s)
             }
             EngineRuntime::Modal {
                 params,

@@ -195,7 +195,8 @@ fn verify_pitch_accuracy_across_all_synthesis_engines() {
         (68, "Oboe (WindBore DoubleReed)"),
         (56, "Trumpet (WindBore LipReed)"),
         (12, "Marimba (ModalPercussion)"),
-        (4, "Electric Piano 1 (Fm4Op)"),
+        (4, "Electric Piano 1 (ModalPercussion)"),
+        (5, "Electric Piano 2 (Fm4Op)"),
         (16, "Drawbar Organ (AdditiveOrgan)"),
         (81, "Lead 2 Sawtooth (FormantSubtractive)"),
     ];
@@ -1309,4 +1310,67 @@ fn midnight_jazz_piano_ends_in_its_written_register() {
     // The three C7 chords must not lower the track's octave.
     assert!(piano_notes.iter().all(|note| (48..=65).contains(note)));
     assert!(piano_notes.ends_with(&[53, 57, 60, 64]));
+}
+
+#[test]
+fn verify_synth_engine_presets_match_decided_scope() {
+    use sound_hall_core::dsp::waveguide::WindType;
+    use sound_hall_core::{jazz_presets, SynthEngineKind};
+
+    // GM 61 Brass Section: lip-reed wind section with multiple detuned players.
+    let SynthEngineKind::WindBore(brass_section) = &get_preset(61).patch else {
+        panic!("GM 61 Brass Section must be a WindBore preset");
+    };
+    assert_eq!(brass_section.wind_type, WindType::LipReed);
+    assert!(
+        brass_section.section_voices >= 3,
+        "Brass Section needs a multi-player section, got {}",
+        brass_section.section_voices
+    );
+    assert!(brass_section.section_detune_cents > 0.0);
+
+    // The Jazz bank's Big Band Brass Section follows the same physical section model.
+    let SynthEngineKind::WindBore(jazz_brass) = &jazz_presets()[16].patch else {
+        panic!("Jazz Big Band Brass Section must be a WindBore preset");
+    };
+    assert_eq!(jazz_brass.wind_type, WindType::LipReed);
+    assert!(jazz_brass.section_voices >= 3);
+
+    // GM 4 Electric Piano 1: physical tine + tonebar modal model.
+    let SynthEngineKind::ModalPercussion(ep1) = &get_preset(4).patch else {
+        panic!("GM 4 Electric Piano 1 must be a ModalPercussion preset");
+    };
+    assert!(!ep1.modes.is_empty());
+
+    // Synth-labelled presets intentionally stay on their synth engines.
+    assert!(matches!(
+        get_preset(62).patch,
+        SynthEngineKind::FormantSubtractive(_)
+    ));
+    assert!(matches!(
+        get_preset(63).patch,
+        SynthEngineKind::FormantSubtractive(_)
+    ));
+    assert!(matches!(get_preset(5).patch, SynthEngineKind::Fm4Op(_)));
+
+    // Both physicalized presets render finite, audible, non-clipping audio.
+    for &program in &[61u8, 4] {
+        for vel in [40u8, 100, 127] {
+            let buf = render_dry_note(program, representative_pitch(program), vel, 0.6);
+            assert!(
+                buf.iter().all(|s| s.is_finite()),
+                "GM #{program} produced non-finite audio at velocity {vel}"
+            );
+            let max_peak = peak(&buf);
+            assert!(
+                max_peak <= 1.0001,
+                "GM #{program} clipped at velocity {vel}: peak={max_peak}"
+            );
+            let level = rms(&buf);
+            assert!(
+                level > 0.002,
+                "GM #{program} is silent at velocity {vel}: rms={level}"
+            );
+        }
+    }
 }

@@ -395,8 +395,11 @@ pub struct InstrumentBody {
     hp_hz: f32,
     lp_hz: f32,
     peaks: [BiquadResonator; MAX_BODY_PEAKS],
+    peak_specs: [(f32, f32, f32); MAX_BODY_PEAKS],
     count: usize,
     sr: f32,
+    morph_center: f32,
+    morph_q: f32,
 }
 
 impl InstrumentBody {
@@ -405,10 +408,12 @@ impl InstrumentBody {
         let sr = sr.max(8000.0);
         let mut bank: [BiquadResonator; MAX_BODY_PEAKS] =
             core::array::from_fn(|_| BiquadResonator::default());
+        let mut peak_specs = [(0.0_f32, 1.0_f32, 0.0_f32); MAX_BODY_PEAKS];
         let mut count = 0;
         for &(f, q, g) in peaks.iter().take(MAX_BODY_PEAKS) {
             if f > 20.0 && f < 0.45 * sr && g.abs() > 0.05 {
                 bank[count].set_peaking(f, q, g, sr);
+                peak_specs[count] = (f, q, g);
                 count += 1;
             }
         }
@@ -422,8 +427,11 @@ impl InstrumentBody {
                 0.0
             },
             peaks: bank,
+            peak_specs,
             count,
             sr,
+            morph_center: 1.0,
+            morph_q: 1.0,
         }
     }
 
@@ -433,6 +441,33 @@ impl InstrumentBody {
         for p in &mut self.peaks {
             p.reset();
         }
+    }
+
+    /// Processes with the body/voicing peaks shifted in frequency by `center_scale` and
+    /// scaled in Q by `q_scale` (used by wind instruments whose formants track breath
+    /// pressure and register). Coefficients are refreshed only when the motion exceeds a
+    /// small threshold, so slow envelope/register drift does not re-tune every sample.
+    #[inline]
+    pub fn process_morph(&mut self, x: f32, center_scale: f32, q_scale: f32) -> f32 {
+        let cs = if center_scale.is_finite() {
+            center_scale.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let qs = if q_scale.is_finite() {
+            q_scale.clamp(0.4, 2.5)
+        } else {
+            1.0
+        };
+        if (cs - self.morph_center).abs() > 0.004 || (qs - self.morph_q).abs() > 0.008 {
+            self.morph_center = cs;
+            self.morph_q = qs;
+            for i in 0..self.count {
+                let (f, q, g) = self.peak_specs[i];
+                self.peaks[i].set_peaking(f * cs, q * qs, g, self.sr);
+            }
+        }
+        self.process(x)
     }
 
     #[inline]
@@ -471,10 +506,15 @@ pub enum FormantPreset {
 #[derive(Clone, Debug)]
 pub struct FormantBank {
     filters: [BiquadResonator; 3],
+    specs: [(f32, f32, f32); 3],
+    sr: f32,
+    morph_center: f32,
+    morph_q: f32,
 }
 
 impl FormantBank {
     pub fn new(preset: FormantPreset, sr: f32) -> Self {
+        let sr = sr.max(8000.0);
         let specs = match preset {
             FormantPreset::Aa => [(730.0, 7.0, 1.0), (1090.0, 9.0, 0.7), (2440.0, 11.0, 0.35)],
             FormantPreset::Oo => [(320.0, 7.0, 1.0), (800.0, 9.0, 0.5), (2250.0, 11.0, 0.2)],
@@ -494,7 +534,13 @@ impl FormantBank {
         for (i, &(f, q, g)) in specs.iter().enumerate() {
             filters[i].set_bandpass(f, q, g, sr);
         }
-        Self { filters }
+        Self {
+            filters,
+            specs,
+            sr,
+            morph_center: 1.0,
+            morph_q: 1.0,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -506,5 +552,67 @@ impl FormantBank {
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         self.filters[0].process(x) + self.filters[1].process(x) + self.filters[2].process(x)
+    }
+
+    /// Processes with formant centers scaled by `center_scale` and Q by `q_scale`.
+    /// Like [`InstrumentBody::process_morph`], coefficients are only refreshed when the
+    /// motion crosses a small threshold.
+    #[inline]
+    pub fn process_morph(&mut self, x: f32, center_scale: f32, q_scale: f32) -> f32 {
+        let cs = if center_scale.is_finite() {
+            center_scale.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let qs = if q_scale.is_finite() {
+            q_scale.clamp(0.4, 2.5)
+        } else {
+            1.0
+        };
+        if (cs - self.morph_center).abs() > 0.004 || (qs - self.morph_q).abs() > 0.008 {
+            self.morph_center = cs;
+            self.morph_q = qs;
+            for (i, &(f, q, g)) in self.specs.iter().enumerate() {
+                if f > 0.0 && g != 0.0 {
+                    self.filters[i].set_bandpass(f * cs, q * qs, g, self.sr);
+                }
+            }
+        }
+        self.process(x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formant_bank_morph_shifts_and_broadens_response() {
+        let sr = 44100.0_f32;
+        let response = |center: f32, q: f32, probe: f32| {
+            let mut bank = FormantBank::new(
+                FormantPreset::Custom([(1000.0, 8.0, 1.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)]),
+                sr,
+            );
+            let n = (0.25 * sr) as usize;
+            let mut sum = 0.0_f32;
+            for i in 0..n {
+                let x = (TAU * probe * i as f32 / sr).sin();
+                let y = bank.process_morph(x, center, q);
+                if i >= n / 2 {
+                    sum += y * y;
+                }
+            }
+            (sum / (n / 2) as f32).sqrt()
+        };
+        let centered = response(1.0, 1.0, 1000.0);
+        let shifted = response(1.15, 0.7, 1000.0);
+        assert!(
+            centered > shifted * 1.5,
+            "moving the formant center/Q should detune the probe: centered={centered} shifted={shifted}"
+        );
+        // At the shifted center the moved formant still resonates.
+        let on_shifted = response(1.15, 0.7, 1150.0);
+        assert!(on_shifted > shifted * 1.1);
     }
 }

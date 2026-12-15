@@ -287,6 +287,21 @@ pub enum SynthEngineKind {
 }
 
 impl SynthEngineKind {
+    /// Whether this engine is a physical model rather than a subtractive/FM/organ synth.
+    ///
+    /// Physical-modeling voices have no built-in chorus: acoustic instruments should not
+    /// wobble by default, and chorus is applied only when sent explicitly via channel CC 93.
+    pub const fn is_physical_modeling(&self) -> bool {
+        matches!(
+            self,
+            SynthEngineKind::PluckedString(_)
+                | SynthEngineKind::HammeredString(_)
+                | SynthEngineKind::BowedString(_)
+                | SynthEngineKind::WindBore(_)
+                | SynthEngineKind::ModalPercussion(_)
+        )
+    }
+
     pub const fn engine_name(&self) -> &'static str {
         match self {
             SynthEngineKind::PluckedString(_) => "PluckedString (Waveguide)",

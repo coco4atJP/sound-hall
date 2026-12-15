@@ -81,11 +81,8 @@ const DOWNBEAT_ACCENT: f64 = 0.03;
 /// Duration factor range at `amount = 1`.
 const LENGTH_FACTOR_MIN: f64 = 0.92;
 const LENGTH_FACTOR_MAX: f64 = 1.05;
-/// Sane minimum for a varied note length (seconds). The next same-pitch onset still wins
-/// if retriggers are closer than this.
+/// Minimum supported length floor, without extending originally shorter notes.
 const MIN_NOTE_LEN_SEC: f64 = 0.030;
-/// Gap kept between a note-off and the next same-pitch note-on (or half their gap if tiny).
-const ONSET_GUARD_SEC: f64 = 0.001;
 
 // --- Phrase / CC11 constants ------------------------------------------------------
 
@@ -169,7 +166,7 @@ struct NoteSpan {
 ///   chord, share one timing displacement, and are staggered low-to-high by up to 30 ms.
 /// - **Velocity**: ±10% variation plus a subtle `+3%` accent near nominal bar downbeats,
 ///   clamped to `1..=127`.
-/// - **Note length**: paired note durations vary by `0.92x..=1.05x`, with a 30 ms floor,
+/// - **Note length**: paired note durations vary by `0.92x..=1.05x`, preserving short articulations,
 ///   never crossing the next same-pitch note-on on the same channel.
 /// - **Phrase CC11**: each channel without existing CC11 gets a gentle `0.85 -> 1.0 ->
 ///   0.85` expression arc per phrase (phrases split at rests > 0.8 s), sampled about
@@ -189,6 +186,13 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
         return song.clone();
     }
 
+    if song
+        .events
+        .iter()
+        .any(|e| !e.time_sec.is_finite() || e.time_sec < 0.0)
+    {
+        return song.clone();
+    }
     let n = song.events.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
@@ -226,7 +230,7 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
                 });
                 on_to_span[idx] = Some(span_idx);
                 pending
-                    .entry((*channel, *note))
+                    .entry((*channel & 0x0f, *note & 0x7f))
                     .or_default()
                     .push_back(span_idx);
             }
@@ -236,7 +240,7 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
                 note,
                 velocity: 0,
             } => {
-                if let Some(queue) = pending.get_mut(&(*channel, *note)) {
+                if let Some(queue) = pending.get_mut(&(*channel & 0x0f, *note & 0x7f)) {
                     if let Some(span_idx) = queue.pop_front() {
                         spans[span_idx].off_idx = Some(idx);
                         spans[span_idx].end = Some(song.events[idx].time_sec);
@@ -291,7 +295,7 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
 
             if ch == 9 || cluster.len() == 1 {
                 for &si in cluster {
-                    new_ons[si] = (cluster_time + shared_shift).max(0.0);
+                    new_ons[si] = (spans[si].start + shared_shift.max(-cluster_time)).max(0.0);
                 }
             } else {
                 // Chord roll: lowest note first, spread capped at ~30 ms.
@@ -329,68 +333,105 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
         sp.new_velocity = vel.clamp(1.0, 127.0) as u8;
     }
 
-    // Next same-pitch onset on the same channel (by transformed time) bounds note length.
+    // Preserve timings for dense or overlapping same-pitch runs. The synth's NoteOff
+    // releases all voices at that pitch; a reordered retrigger is not interchangeable.
     let mut by_pitch: BTreeMap<(u8, u8), Vec<usize>> = BTreeMap::new();
     for (si, sp) in spans.iter().enumerate() {
         by_pitch
-            .entry((sp.channel & 0x0F, sp.note & 0x7F))
+            .entry((sp.channel & 15, sp.note & 127))
             .or_default()
             .push(si);
     }
-    let mut next_same_onset = vec![None::<f64>; spans.len()];
-    for idxs in by_pitch.values_mut() {
-        idxs.sort_by(|&a, &b| {
-            new_ons[a]
-                .total_cmp(&new_ons[b])
-                .then(spans[a].on_idx.cmp(&spans[b].on_idx))
-        });
-        for pair in idxs.windows(2) {
-            next_same_onset[pair[0]] = Some(new_ons[pair[1]]);
+    let mut keep = vec![false; spans.len()];
+    for idxs in by_pitch.values() {
+        if idxs.iter().any(|&i| spans[i].end.is_none())
+            || idxs.windows(2).any(|p| {
+                let (a, b) = (spans[p[0]], spans[p[1]]);
+                a.end.unwrap_or(a.start) + 0.100 >= b.start
+            })
+        {
+            for &i in idxs {
+                keep[i] = true;
+            }
         }
     }
 
-    // --- Note length variation -----------------------------------------------------
-    // A note-off is placed relative to its already-jittered note-on, so the pair moves
-    // together and the duration is scaled around the new onset. Never let it reach the
-    // next same-pitch note-on or it would silence the retriggered note.
-    for (si, sp) in spans.iter_mut().enumerate() {
-        let Some(end) = sp.end else { continue };
-        let is_drum = (sp.channel & 0x0F) == 9;
-        let orig_dur = (end - sp.start).max(0.0);
-        let mut dur = if is_drum {
-            orig_dur
-        } else {
-            let unit = rng.next_unit_f64();
-            let raw_factor = LENGTH_FACTOR_MIN + (LENGTH_FACTOR_MAX - LENGTH_FACTOR_MIN) * unit;
-            let factor = 1.0 + amount * (raw_factor - 1.0);
-            (orig_dur * factor).max(MIN_NOTE_LEN_SEC)
+    // Treat MIDI controller/patch events and unmatched releases as fixed boundaries.
+    let mut boundaries = [const { Vec::<f64>::new() }; 16];
+    for (idx, te) in song.events.iter().enumerate() {
+        if on_to_span[idx].is_some() || off_to_span[idx].is_some() {
+            continue;
+        }
+        let ch = match te.event {
+            MidiEvent::NoteOn { channel, .. }
+            | MidiEvent::NoteOff { channel, .. }
+            | MidiEvent::ProgramChange { channel, .. }
+            | MidiEvent::ControlChange { channel, .. }
+            | MidiEvent::PitchBend { channel, .. }
+            | MidiEvent::AllNotesOff { channel }
+            | MidiEvent::AllSoundOff { channel } => channel,
         };
-        if let Some(next_on) = next_same_onset[si] {
-            if next_on > sp.new_on {
-                let gap = next_on - sp.new_on;
-                let guard = ONSET_GUARD_SEC.min(gap * 0.5);
-                dur = dur.min(next_on - guard - sp.new_on);
+        boundaries[(ch & 15) as usize].push(te.time_sec);
+    }
+    for times in &mut boundaries {
+        times.sort_by(f64::total_cmp);
+    }
+    for (si, sp) in spans.iter_mut().enumerate() {
+        let times = &boundaries[(sp.channel & 15) as usize];
+        let crosses = |from: f64, to: f64| {
+            from != to
+                && times
+                    .get(times.partition_point(|&t| t < from.min(to)))
+                    .is_some_and(|&t| t <= from.max(to))
+        };
+        let mut end = sp.end;
+        if let Some(original_end) = sp.end {
+            let orig_dur = (original_end - sp.start).max(0.0);
+            let dur = if (sp.channel & 15) == 9 {
+                orig_dur
+            } else {
+                let raw_factor = LENGTH_FACTOR_MIN
+                    + (LENGTH_FACTOR_MAX - LENGTH_FACTOR_MIN) * rng.next_unit_f64();
+                // Approach exact identity continuously as amount approaches zero.
+                let target = (orig_dur * raw_factor).max(orig_dur.min(MIN_NOTE_LEN_SEC));
+                orig_dur + amount * (target - orig_dur)
+            };
+            end = Some(sp.new_on + dur);
+        }
+        if keep[si]
+            || crosses(sp.start, sp.new_on)
+            || sp.end.zip(end).is_some_and(|(from, to)| crosses(from, to))
+        {
+            sp.new_on = sp.start;
+            end = sp.end;
+        }
+        sp.new_off = end;
+    }
+
+    for idxs in by_pitch.values() {
+        if idxs.windows(2).any(|p| {
+            let (a, b) = (spans[p[0]], spans[p[1]]);
+            a.end.is_some_and(|end| end < b.start) && a.new_off.is_some_and(|end| end >= b.new_on)
+        }) {
+            for &i in idxs {
+                spans[i].new_on = spans[i].start;
+                spans[i].new_off = spans[i].end;
             }
         }
-        // Pathological duplicate same-pitch/same-time onsets: still keep NoteOff after On.
-        if !dur.is_finite() || dur <= 0.0 {
-            dur = 0.0005;
-        }
-        sp.new_off = Some(sp.new_on + dur);
     }
 
     // --- Phrase-level CC11 expression ---------------------------------------------
-    // Build note intervals per channel in score time, split into phrases at rests > 0.8 s,
+    // Build note intervals per channel in transformed time, split into phrases at rests > 0.8 s,
     // and draw a slow crescendo/decrescendo arc. A channel with authored CC11 is skipped
     // entirely so we never fight existing expression automation.
     let mut intervals_by_channel: BTreeMap<u8, Vec<(f64, f64)>> = BTreeMap::new();
     for sp in &spans {
         let ch = sp.channel & 0x0F;
-        let end = sp.end.unwrap_or(sp.start).max(sp.start);
+        let end = sp.new_off.unwrap_or(sp.new_on).max(sp.new_on);
         intervals_by_channel
             .entry(ch)
             .or_default()
-            .push((sp.start, end));
+            .push((sp.new_on, end));
     }
 
     let mut has_input_cc11 = [false; 16];
@@ -434,9 +475,9 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
 
             let mut sample_times: Vec<f64> = Vec::new();
             if dur > 1e-9 {
-                let steps = (dur / CC_STEP_SEC).floor() as usize;
+                let steps = ((dur / CC_STEP_SEC).floor() as usize).min(8192);
                 for k in 0..=steps {
-                    let t = phrase_start + k as f64 * CC_STEP_SEC;
+                    let t = phrase_start + k as f64 * CC_STEP_SEC.max(dur / 8192.0);
                     if t < phrase_end - 1e-6 {
                         sample_times.push(t);
                     }
@@ -464,8 +505,7 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
     }
 
     // --- Assemble and sort ---------------------------------------------------------
-    // Priority at equal timestamps: control/meta first (setup, expression), then NoteOff,
-    // then NoteOn. This keeps a zero-gap retrigger's old NoteOff from killing the new note.
+    // Inserted expression goes first; original events keep their supplied tie order.
     let mut staged: Vec<(f64, u8, usize, MidiEvent)> =
         Vec::with_capacity(song.events.len() + inserted_cc11.len());
     for (idx, te) in song.events.iter().enumerate() {
@@ -473,7 +513,7 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
             let sp = &spans[si];
             staged.push((
                 sp.new_on,
-                2,
+                1,
                 idx,
                 MidiEvent::NoteOn {
                     channel: sp.channel,
@@ -486,7 +526,7 @@ pub fn humanize_song(song: &MidiSong, config: &HumanizeConfig) -> MidiSong {
             let time = sp.new_off.unwrap_or(te.time_sec);
             staged.push((time, 1, idx, te.event.clone()));
         } else {
-            staged.push((te.time_sec, 0, idx, te.event.clone()));
+            staged.push((te.time_sec, 1, idx, te.event.clone()));
         }
     }
     let base_order = song.events.len();
@@ -853,7 +893,7 @@ mod tests {
             events.push(on(0, 60 + (i % 7) as u8, 90, t));
             events.push(off(0, 60 + (i % 7) as u8, t + 0.36));
         }
-        // Very short note: floor raises it to 30 ms.
+        // Very short note: do not stretch it to the normal 30 ms floor.
         events.push(on(1, 72, 80, 0.2));
         events.push(off(1, 72, 0.205));
         let song = make_song(events);
@@ -887,7 +927,8 @@ mod tests {
         }
         let short_ons = note_ons(&out, 1);
         let short_offs = note_offs(&out, 1);
-        assert!(short_offs[0].1 - short_ons[0].2 >= MIN_NOTE_LEN_SEC - 1e-9);
+        assert!((0.005 - 1e-9..=0.005 * LENGTH_FACTOR_MAX + 1e-9)
+            .contains(&(short_offs[0].1 - short_ons[0].2)));
     }
 
     #[test]
@@ -1032,5 +1073,63 @@ mod tests {
         assert_eq!(ch1.last().unwrap().1, 127);
         // Channel 2 has no notes: nothing inserted.
         assert!(cc11_events(&out, 2).is_empty());
+    }
+    #[test]
+    fn setup_boundaries_and_original_tie_order_remain_intact() {
+        let song = make_song(vec![
+            TimedEvent {
+                time_sec: 1.0,
+                event: MidiEvent::ProgramChange {
+                    channel: 0,
+                    program: 40,
+                },
+            },
+            on(0, 64, 80, 1.0),
+            off(0, 64, 1.05),
+            on(0, 64, 80, 1.05),
+            cc(0, 64, 127, 1.05),
+            off(0, 64, 1.2),
+        ]);
+        let config = HumanizeConfig {
+            seed: 4,
+            amount: 1.0,
+        };
+        let out = humanize_song(&song, &config);
+        let orig_like: Vec<_> = out
+            .events
+            .iter()
+            .filter(|e| !matches!(e.event, MidiEvent::ControlChange { cc: 11, .. }))
+            .collect();
+        for (got, expected) in orig_like.iter().zip(&song.events) {
+            assert_eq!(got.time_sec, expected.time_sec);
+            assert_eq!(
+                std::mem::discriminant(&got.event),
+                std::mem::discriminant(&expected.event)
+            );
+        }
+        assert_eq!(orig_like.len(), song.events.len());
+    }
+
+    #[test]
+    fn near_simultaneous_drums_keep_their_spacing() {
+        let song = make_song(vec![
+            on(9, 42, 72, 0.5),
+            on(9, 36, 100, 0.507),
+            off(9, 42, 0.55),
+            off(9, 36, 0.557),
+        ]);
+        let out = humanize_song(
+            &song,
+            &HumanizeConfig {
+                seed: 13,
+                amount: 1.0,
+            },
+        );
+        let ons = note_ons(&out, 9);
+        let offs = note_offs(&out, 9);
+        assert!((ons[1].2 - ons[0].2 - 0.007).abs() < 1e-9);
+        for (on, off) in ons.iter().zip(offs.iter()) {
+            assert!((off.1 - on.2 - 0.05).abs() < 1e-9);
+        }
     }
 }

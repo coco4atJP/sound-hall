@@ -108,6 +108,11 @@ enum EngineRuntime {
         adsr: Adsr,
         elapsed: f32,
         re_struck: bool,
+        /// Continuous time the output has stayed below the silence threshold.
+        /// Lifetime detection must not fire on a single sample: an ordinary
+        /// zero crossing of a still-audible decay would end the note early
+        /// (the Rhodes regression from PR #21 review).
+        quiet_time: f32,
     },
     Fm {
         params: FmParams,
@@ -455,6 +460,7 @@ impl Voice {
                         adsr,
                         elapsed: 0.0,
                         re_struck: false,
+                        quiet_time: 0.0,
                     }
                 }
                 SynthEngineKind::Fm4Op(p) => {
@@ -812,6 +818,7 @@ impl Voice {
                 adsr,
                 elapsed,
                 re_struck,
+                quiet_time,
             } => {
                 let dt = 1.0 / sr;
                 *elapsed += dt;
@@ -824,10 +831,25 @@ impl Voice {
                 }
                 let env = adsr.next(sr);
                 let s = bank.next_sample(freq, sr) * env;
-                if (adsr.is_finished() || (*elapsed > 0.25 && s.abs() < 6e-5))
-                    && (adsr.is_releasing() || *elapsed > 2.5)
-                {
-                    self.finished = true;
+                // End only on sustained silence, never on one sample: a
+                // zero crossing of a still-audible decay (e.g. a held
+                // Rhodes note past 2.5 s) must not terminate the voice.
+                // 75 ms below threshold outlasts any zero-crossing dip,
+                // even for the lowest modal pitches.
+                if *elapsed > 0.25 && (adsr.is_releasing() || *elapsed > 2.5) {
+                    if s.abs() < 6e-5 {
+                        *quiet_time += dt;
+                    } else {
+                        *quiet_time = 0.0;
+                    }
+                    if adsr.is_finished() || *quiet_time >= 0.075 {
+                        self.finished = true;
+                    }
+                } else {
+                    *quiet_time = 0.0;
+                    if adsr.is_finished() && adsr.is_releasing() {
+                        self.finished = true;
+                    }
                 }
                 (s, s)
             }
@@ -1085,5 +1107,33 @@ impl Voice {
         out_r = soft_limit(out_r * self.raw_trim) * post;
         self.last_level = 0.5 * (out_l.abs() + out_r.abs());
         (out_l, out_r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::get_preset;
+
+    /// PR #21 review regression: a held Rhodes (GM 4) note must not be
+    /// terminated by a single near-zero sample once it passes 2.5 s while
+    /// its resonators are still audible.
+    #[test]
+    fn held_rhodes_note_survives_past_2_5_seconds() {
+        let sr = 44_100.0_f32;
+        let preset = get_preset(4);
+        let mut voice = Voice::new(0, 60, 100, preset, sr, 1, 0.0, 0.0);
+        let total = (5.0 * sr) as usize;
+        let mut peak_after_2_6 = 0.0_f32;
+        for i in 0..total {
+            let (l, _r) = voice.render_sample(sr, 1.0, 0.0, 1.0);
+            if i as f32 > 2.6 * sr {
+                peak_after_2_6 = peak_after_2_6.max(l.abs());
+            }
+        }
+        assert!(
+            peak_after_2_6 > 1e-4,
+            "Rhodes decay was cut off early: peak after 2.6 s = {peak_after_2_6}"
+        );
     }
 }

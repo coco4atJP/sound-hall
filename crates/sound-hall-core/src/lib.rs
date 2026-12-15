@@ -25,6 +25,6 @@ pub use presets::{
 pub use score::demos::{get_demo, list_demos, parse_demo, DemoSong};
 pub use score::{parse_score, ScoreError};
 pub use synth::drum::DrumPatch;
-pub use synth::engine::SoundHallEngine;
+pub use synth::engine::{MasterDynamics, SoundHallEngine};
 pub use synth::patch::{GmFamily, PresetMetadata, SynthEngineKind};
 pub use wav::{write_wav_f32, write_wav_i16};

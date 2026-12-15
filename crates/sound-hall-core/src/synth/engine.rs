@@ -1,5 +1,5 @@
 use crate::dsp::convolver::StereoConvolver;
-use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus};
+use crate::dsp::effects::{HallReverb, MasterCompressor, MasterLimiter, StereoChorus};
 use crate::dsp::filter::{SvfFilter, SvfMode};
 use crate::dsp::math::equal_power_pan;
 use crate::dsp::radiator::{radiator_irs, BodyKind};
@@ -17,6 +17,47 @@ const SQRT2: f32 = core::f32::consts::SQRT_2;
 const DEFAULT_MASTER_GAIN: f32 = 0.85;
 /// Fixed mix-bus headroom (-7 dB) so dense arrangements only touch the limiter on peaks.
 const BUS_HEADROOM: f32 = 0.45;
+// --- Issue #11: master dynamics modes & limiter metering (keep changes local) ---
+/// Default mix-bus headroom in dB, clamped range for the manual setter.
+const BUS_HEADROOM_MIN_DB: f32 = -24.0;
+const BUS_HEADROOM_MAX_DB: f32 = 0.0;
+/// Default limiter ceiling in dBFS, clamped range for the manual setter.
+const LIMITER_CEILING_MIN_DB: f32 = -12.0;
+const LIMITER_CEILING_MAX_DB: f32 = 0.0;
+/// Transparent mode: more headroom (-12 dB) and a lower ceiling (-1.0 dBFS) so the limiter
+/// rarely engages and the mix keeps its natural dynamics (quieter output by design).
+const TRANSPARENT_HEADROOM_DB: f32 = -12.0;
+const TRANSPARENT_CEILING_DB: f32 = -1.0;
+/// Limiter gain below this counts as engaged for `limiter_active_fraction` (~0.009 dB).
+const LIMITER_ACTIVE_GAIN: f32 = 0.999;
+
+#[inline]
+fn db_to_linear(db: f32) -> f32 {
+    10.0_f32.powf(db / 20.0)
+}
+
+#[inline]
+fn linear_to_db(linear: f32) -> f32 {
+    20.0 * linear.max(1e-12).log10()
+}
+
+/// Master-bus dynamics character.
+///
+/// [`MasterDynamics::LimiterOnly`] is the default and preserves the historical master
+/// chain exactly (headroom 0.45 ≈ -7 dB, ceiling 0.944 ≈ -0.5 dBFS, no compressor).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MasterDynamics {
+    /// Wider headroom (-12 dB) and ceiling (-1.0 dBFS), no compressor: the limiter rarely
+    /// engages, preserving dynamics at the cost of a quieter output.
+    Transparent,
+    /// Gentle stereo-linked compressor (-13 dBFS, 2:1, 6 dB knee, 10 ms attack / 150 ms
+    /// release, no makeup gain) before the legacy headroom (-7 dB) and limiter (-0.5 dBFS).
+    Gentle,
+    /// Legacy master chain: -7 dB headroom, -0.5 dBFS look-ahead limiter, no compressor.
+    #[default]
+    LimiterOnly,
+}
+// --- end Issue #11 constants/type ---
 /// Channel gain smoothing time constant (seconds) — removes zipper noise on CC 7/10/11.
 const CHANNEL_SMOOTH_SEC: f32 = 0.008;
 /// Subsonic master high-pass corner (Hz): removes DC and inaudible rumble that eats headroom.
@@ -147,6 +188,17 @@ pub struct SoundHallEngine {
     hpf_r: SvfFilter,
     limiter: MasterLimiter,
     master_gain: f32,
+    // --- Issue #11: master dynamics modes & limiter metering ---
+    master_dynamics: MasterDynamics,
+    /// Linear mix-bus headroom before the master HPF/compressor/limiter.
+    bus_headroom: f32,
+    /// Gentle stereo-linked compressor; only runs in [`MasterDynamics::Gentle`].
+    compressor: MasterCompressor,
+    /// Limiter activity statistics since the last stats reset.
+    limiter_min_gain: f32,
+    limiter_active_frames: u64,
+    limiter_total_frames: u64,
+    // --- end Issue #11 ---
     age_counter: u64,
 }
 
@@ -189,6 +241,14 @@ impl SoundHallEngine {
             hpf_r: SvfFilter::new(),
             limiter: MasterLimiter::new(sr),
             master_gain: DEFAULT_MASTER_GAIN,
+            // --- Issue #11: defaults preserve the historical master chain exactly ---
+            master_dynamics: MasterDynamics::LimiterOnly,
+            bus_headroom: BUS_HEADROOM,
+            compressor: MasterCompressor::gentle(sr),
+            limiter_min_gain: 1.0,
+            limiter_active_frames: 0,
+            limiter_total_frames: 0,
+            // --- end Issue #11 ---
             age_counter: 1,
         }
     }
@@ -212,6 +272,74 @@ impl SoundHallEngine {
     pub fn master_gain(&self) -> f32 {
         self.master_gain
     }
+
+    // --- Issue #11: master dynamics modes & fine A/B controls ---
+    /// Selects the master dynamics mode and applies its headroom/ceiling values.
+    ///
+    /// A later [`Self::set_bus_headroom_db`] or [`Self::set_limiter_ceiling_db`] call
+    /// overrides the chosen mode's headroom or ceiling until the next mode change, while
+    /// the dynamics mode itself (e.g. whether the Gentle compressor runs) stays unchanged.
+    pub fn set_master_dynamics(&mut self, mode: MasterDynamics) {
+        self.master_dynamics = mode;
+        match mode {
+            MasterDynamics::Transparent => {
+                self.bus_headroom = db_to_linear(TRANSPARENT_HEADROOM_DB);
+                self.limiter
+                    .set_ceiling(db_to_linear(TRANSPARENT_CEILING_DB));
+            }
+            MasterDynamics::Gentle => {
+                self.bus_headroom = BUS_HEADROOM;
+                self.limiter.set_ceiling(MasterLimiter::CEILING);
+                self.compressor.reset();
+            }
+            MasterDynamics::LimiterOnly => {
+                self.bus_headroom = BUS_HEADROOM;
+                self.limiter.set_ceiling(MasterLimiter::CEILING);
+            }
+        }
+    }
+
+    /// Currently selected master dynamics mode (default: [`MasterDynamics::LimiterOnly`]).
+    pub fn master_dynamics(&self) -> MasterDynamics {
+        self.master_dynamics
+    }
+
+    /// Sets the mix-bus headroom in dB, clamped to `-24..=0`.
+    ///
+    /// Non-finite input restores the exact legacy default: linear gain `0.45`
+    /// (≈ `-6.94 dB`, nominally `-7 dB`). Overrides the current mode's headroom value
+    /// while keeping its dynamics mode.
+    pub fn set_bus_headroom_db(&mut self, db: f32) {
+        self.bus_headroom = if db.is_finite() {
+            db_to_linear(db.clamp(BUS_HEADROOM_MIN_DB, BUS_HEADROOM_MAX_DB))
+        } else {
+            BUS_HEADROOM
+        };
+    }
+
+    /// Current mix-bus headroom in dB. The default legacy gain `0.45` reads ≈ `-6.94 dB`.
+    pub fn bus_headroom_db(&self) -> f32 {
+        linear_to_db(self.bus_headroom)
+    }
+
+    /// Sets the limiter ceiling in dBFS, clamped to `-12..=0`.
+    ///
+    /// Non-finite input restores the exact legacy default [`MasterLimiter::CEILING`]
+    /// (`0.944` ≈ `-0.50 dBFS`). Overrides the current mode's ceiling value while keeping
+    /// its dynamics mode.
+    pub fn set_limiter_ceiling_db(&mut self, db: f32) {
+        self.limiter.set_ceiling(if db.is_finite() {
+            db_to_linear(db.clamp(LIMITER_CEILING_MIN_DB, LIMITER_CEILING_MAX_DB))
+        } else {
+            MasterLimiter::CEILING
+        });
+    }
+
+    /// Current limiter ceiling in dBFS. The default `0.944` reads ≈ `-0.50 dBFS`.
+    pub fn limiter_ceiling_db(&self) -> f32 {
+        linear_to_db(self.limiter.ceiling())
+    }
+    // --- end Issue #11 master dynamics controls ---
 
     pub fn set_reverb_mix(&mut self, mix: f32) {
         self.reverb.set_mix(mix);
@@ -436,6 +564,8 @@ impl SoundHallEngine {
         }
     }
 
+    /// Silences all voices and resets effect tails. Limiter metering statistics are kept;
+    /// they are cleared only by [`Self::reset_limiter_stats`] or [`Self::reset`].
     pub fn all_sound_off(&mut self) {
         self.voices.clear();
         self.drums.clear();
@@ -452,21 +582,53 @@ impl SoundHallEngine {
         }
         self.hpf_l.reset();
         self.hpf_r.reset();
+        self.compressor.reset();
         self.limiter.reset();
     }
 
+    /// Full engine reset: silences voices, resets controllers/effects and clears limiter
+    /// activity statistics.
     pub fn reset(&mut self) {
         self.all_sound_off();
         for (i, ch) in self.channels.iter_mut().enumerate() {
             *ch = ChannelState::new(i as u8);
             self.mix[i] = ChannelMix::from_state(ch);
         }
+        self.reset_limiter_stats();
     }
 
     /// Current master limiter gain (1.0 = not limiting); useful for metering.
     pub fn limiter_gain(&self) -> f32 {
         self.limiter.gain()
     }
+
+    // --- Issue #11: limiter activity metering ---
+    /// Lowest master limiter gain observed since the last stats reset (`1.0` = never
+    /// limited). Updated once per rendered frame after the limiter.
+    pub fn limiter_min_gain(&self) -> f32 {
+        self.limiter_min_gain
+    }
+
+    /// Fraction (`0.0..=1.0`) of rendered frames whose master limiter gain was below
+    /// `0.999` (≈ 0.009 dB of gain reduction) since the last stats reset. Returns `0.0`
+    /// before any frames have been rendered.
+    pub fn limiter_active_fraction(&self) -> f32 {
+        if self.limiter_total_frames == 0 {
+            0.0
+        } else {
+            (self.limiter_active_frames as f64 / self.limiter_total_frames as f64) as f32
+        }
+    }
+
+    /// Clears limiter activity statistics (`limiter_min_gain` returns to `1.0` and
+    /// `limiter_active_fraction` to `0.0`) without touching voices, effects or limiter
+    /// state. Normal rendering never clears statistics; [`Self::reset`] also clears them.
+    pub fn reset_limiter_stats(&mut self) {
+        self.limiter_min_gain = 1.0;
+        self.limiter_active_frames = 0;
+        self.limiter_total_frames = 0;
+    }
+    // --- end Issue #11 limiter metering ---
 
     fn ensure_voice_headroom(&mut self) {
         self.voices.retain(|v| !v.is_finished());
@@ -716,7 +878,7 @@ impl SoundHallEngine {
         let (cho_l, cho_r) = self.chorus.process(cho_in_l, cho_in_r, sr);
         let (rev_l, rev_r) = self.reverb.process_send(rev_in_l, rev_in_r);
 
-        let bus = self.master_gain * BUS_HEADROOM;
+        let bus = self.master_gain * self.bus_headroom;
         let mix_l = (dry_l + cho_l + rev_l) * bus;
         let mix_r = (dry_r + cho_r + rev_r) * bus;
 
@@ -727,7 +889,23 @@ impl SoundHallEngine {
             .hpf_r
             .process(mix_r, MASTER_HPF_HZ, 0.707, sr, SvfMode::HighPass);
 
-        self.limiter.process(hp_l, hp_r)
+        // --- Issue #11: optional Gentle compressor + limiter activity metering ---
+        let (pre_l, pre_r) = if self.master_dynamics == MasterDynamics::Gentle {
+            self.compressor.process(hp_l, hp_r)
+        } else {
+            (hp_l, hp_r)
+        };
+        let (out_l, out_r) = self.limiter.process(pre_l, pre_r);
+        let gain = self.limiter.gain();
+        if gain < self.limiter_min_gain {
+            self.limiter_min_gain = gain;
+        }
+        self.limiter_total_frames += 1;
+        if gain < LIMITER_ACTIVE_GAIN {
+            self.limiter_active_frames += 1;
+        }
+        (out_l, out_r)
+        // --- end Issue #11 render additions ---
     }
 
     fn prune_finished(&mut self) {

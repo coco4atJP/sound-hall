@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sound_hall_core::{
     all_bank_presets, all_drums, find_preset, get_demo, humanize_song, list_demos, parse_demo,
-    parse_score, parse_smf, search_presets, write_wav_i16, HumanizeConfig, MidiEvent,
-    MidiSequencer, MidiSong, SoundHallEngine, TimedEvent, JAZZ_BANK, ORCHESTRA_BANK, WAGAKKI_BANK,
+    parse_score, parse_smf, search_presets, write_wav_i16, HumanizeConfig, MasterDynamics,
+    MidiEvent, MidiSequencer, MidiSong, SoundHallEngine, TimedEvent, JAZZ_BANK, ORCHESTRA_BANK,
+    WAGAKKI_BANK,
 };
 
 fn print_help() {
@@ -30,11 +31,11 @@ COMMANDS:
       単音を合成してWAV書き出し / 試聴再生
   chord <program_or_name> [pitches=60,64,67] [--duration 2.0] [--arpeggio 0.05] [--out path.wav] [--play]
       和音（アルペジオ対応）を合成してWAV書き出し / 試聴再生
-  demo [name|list] [--out path.wav] [--play] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>]
+  demo [name|list] [--out path.wav] [--play] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       内蔵デモ曲の一覧表示またはレンダリング・再生 (orchestra, jazz, wagakki, matsuri, gagaku, electronic, gm-tour)
-  render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>]
+  render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       MIDI (.mid) またはスコア (.shs) ファイルをWAVにレンダリング
-  play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>]
+  play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       MIDI (.mid) またはスコア (.shs) ファイルを即座に再生
   benchmark [--voices 32] [--seconds 10] [--sample-rate 44100]
       マルチボイス同時発音の処理速度・リアルタイム倍率を測定
@@ -44,7 +45,24 @@ COMMANDS:
 HUMANIZE OPTIONS (demo / render / play):
   --humanize [amount]   タイミング揺らぎ・ベロシティ変化・和音ロール・フレーズCC11を有効化
                         (amount は 0.0..=1.0、省略時は既定値 0.5。未指定なら完全に無効)
-  --humanize-seed <u64> 乱数シード (同一シード・同一入力で同一結果)"#
+  --humanize-seed <u64> 乱数シード (同一シード・同一入力で同一結果)
+
+MASTER / A/B OPTIONS (demo / render / play):
+  --master <transparent|gentle|limiter>
+                        マスターダイナミクス (既定: limiter = 現状の -7dB ヘッドルーム /
+                        -0.5dBFS リミッター。コンプレッサーなし)
+                        transparent = -12dB ヘッドルーム / -1.0dBFS 天井・コンプなし
+                        (リミッターをほぼ回避してダイナミクスを保持。音量は下がる)
+                        gentle = 軽いステレオリンク・コンプ (-13dBFS, 2:1, 6dB ニー,
+                        10ms/150ms, メイクアップなし) を現状のヘッドルーム/リミッターの前に挿入
+  --headroom-db <db>    ミックスバス・ヘッドルーム (dB, -24..=0, 既定は旧来の 0.45 ≒ -6.94dB)。
+                        --master の値を上書き (引数順に関わらず --master より優先)
+  --ceiling-db <db>     リミッター天井 (dBFS, -12..=0, 既定 0.944 ≒ -0.5dBFS)。
+                        --master の値を上書き (引数順に関わらず --master より優先)
+  --match-rms-db <db>   レンダリング後にバッファ全体の RMS を指定 dBFS (-80..=0) に合わせる
+                        A/B 用ラウドネス一致。ピークが 0.944 (-0.5dBFS) を超えないよう制限し、
+                        制限された場合は出力メッセージに表示。--normalize より優先
+                        (demo の既定正規化も無効化)"#
     );
 }
 
@@ -122,6 +140,157 @@ fn apply_humanize(song: MidiSong, amount: Option<f32>, seed: u64) -> MidiSong {
         Some(amount) => humanize_song(&song, &HumanizeConfig { seed, amount }),
         None => song,
     }
+}
+
+/// Peak ceiling used by `--match-rms-db` (-0.5 dBFS, same as the default limiter).
+const MATCH_RMS_PEAK_CEILING: f32 = 0.944;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct MasterOptions {
+    mode: MasterDynamics,
+    headroom_db: Option<f32>,
+    ceiling_db: Option<f32>,
+}
+
+impl MasterOptions {
+    /// Applies the selected mode first, then any explicit fine overrides so overrides win
+    /// regardless of CLI argument order.
+    fn apply(self, engine: &mut SoundHallEngine) {
+        engine.set_master_dynamics(self.mode);
+        if let Some(db) = self.headroom_db {
+            engine.set_bus_headroom_db(db);
+        }
+        if let Some(db) = self.ceiling_db {
+            engine.set_limiter_ceiling_db(db);
+        }
+    }
+}
+
+fn parse_master_dynamics(raw: &str) -> MasterDynamics {
+    match raw {
+        "transparent" => MasterDynamics::Transparent,
+        "gentle" => MasterDynamics::Gentle,
+        "limiter" | "limiter-only" => MasterDynamics::LimiterOnly,
+        other => die(&format!(
+            "invalid value '{other}' for --master (expected: transparent, gentle, limiter)"
+        )),
+    }
+}
+
+fn master_dynamics_label(mode: MasterDynamics) -> &'static str {
+    match mode {
+        MasterDynamics::Transparent => "transparent",
+        MasterDynamics::Gentle => "gentle",
+        MasterDynamics::LimiterOnly => "limiter",
+    }
+}
+
+fn rms_of(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| {
+            if s.is_finite() {
+                (s as f64) * (s as f64)
+            } else {
+                0.0
+            }
+        })
+        .sum();
+    (sum_sq / samples.len() as f64).sqrt() as f32
+}
+
+fn peak_of(samples: &[f32]) -> f32 {
+    samples.iter().fold(
+        0.0_f32,
+        |m, &s| {
+            if s.is_finite() {
+                m.max(s.abs())
+            } else {
+                m
+            }
+        },
+    )
+}
+
+fn linear_to_db(linear: f32) -> f32 {
+    20.0 * linear.max(1e-6).log10()
+}
+
+/// Scales `samples` in place so the overall RMS equals `target_db` dBFS, without letting
+/// the scaled peak exceed 0.944 (-0.5 dBFS). Returns true when the peak cap prevented
+/// reaching the requested RMS.
+fn apply_match_rms(samples: &mut [f32], target_db: f32) -> bool {
+    let current_rms = rms_of(samples);
+    let current_peak = peak_of(samples);
+    if current_rms <= 1e-9 || current_peak <= 1e-9 {
+        return false;
+    }
+    let target_rms = 10.0_f32.powf(target_db / 20.0);
+    let desired_scale = target_rms / current_rms;
+    let max_scale = MATCH_RMS_PEAK_CEILING / current_peak;
+    let capped = desired_scale > max_scale;
+    let scale = desired_scale.min(max_scale);
+    for sample in samples.iter_mut() {
+        *sample = if sample.is_finite() {
+            *sample * scale
+        } else {
+            0.0
+        };
+    }
+    capped
+}
+
+/// Finalizes the rendered buffer for output. `--match-rms-db` takes precedence over peak
+/// normalization; returns `(normalize_for_writer, match_rms_capped)`.
+fn prepare_output(samples: &mut [f32], normalize: bool, match_rms_db: Option<f32>) -> (bool, bool) {
+    match match_rms_db {
+        Some(target_db) => (false, apply_match_rms(samples, target_db)),
+        None => (normalize, false),
+    }
+}
+
+/// Prints one compact A/B summary line: master settings, limiter activity statistics and
+/// output loudness/peak (accounting for peak normalization when applied at write time).
+fn print_master_summary(
+    engine: &SoundHallEngine,
+    samples: &[f32],
+    normalize_for_write: bool,
+    match_rms_db: Option<f32>,
+    match_rms_capped: bool,
+) {
+    let raw_peak = peak_of(samples);
+    let output_scale = if normalize_for_write && raw_peak > 1e-6 {
+        0.95 / raw_peak
+    } else {
+        1.0
+    };
+    let output_rms_db = linear_to_db(rms_of(samples) * output_scale);
+    let output_peak_db = linear_to_db(raw_peak * output_scale);
+    let limiter_min_db = linear_to_db(engine.limiter_min_gain());
+    let limiter_active_pct = engine.limiter_active_fraction() * 100.0;
+    let mut line = format!(
+        "Master: {} | headroom {:.2} dB | ceiling {:.2} dBFS | limiter min {:.2} dB, active {:.1}% | output RMS {:.2} dBFS, peak {:.2} dBFS",
+        master_dynamics_label(engine.master_dynamics()),
+        engine.bus_headroom_db(),
+        engine.limiter_ceiling_db(),
+        limiter_min_db,
+        limiter_active_pct,
+        output_rms_db,
+        output_peak_db,
+    );
+    if let Some(target) = match_rms_db {
+        if match_rms_capped {
+            line.push_str(&format!(
+                " [match-rms {target:.1} dBFS capped by peak {MATCH_RMS_PEAK_CEILING:.3}]"
+            ));
+        } else {
+            line.push_str(&format!(" [match-rms {target:.1} dBFS]"));
+        }
+    }
+    println!("{line}");
 }
 
 fn parse_usize_arg(args: &[String], idx: usize, flag: &str, min: usize, max: usize) -> usize {
@@ -618,6 +787,8 @@ fn cmd_demo(args: &[String]) {
     let mut normalize = true;
     let mut humanize_amount: Option<f32> = None;
     let mut humanize_seed = HumanizeConfig::default().seed;
+    let mut master = MasterOptions::default();
+    let mut match_rms_db: Option<f32> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -652,6 +823,22 @@ fn cmd_demo(args: &[String]) {
                 i += 1;
                 humanize_seed = parse_u64_arg(args, i, "--humanize-seed");
             }
+            "--master" => {
+                i += 1;
+                master.mode = parse_master_dynamics(require_arg(args, i, "--master"));
+            }
+            "--headroom-db" => {
+                i += 1;
+                master.headroom_db = Some(parse_f32_arg(args, i, "--headroom-db", -24.0, 0.0));
+            }
+            "--ceiling-db" => {
+                i += 1;
+                master.ceiling_db = Some(parse_f32_arg(args, i, "--ceiling-db", -12.0, 0.0));
+            }
+            "--match-rms-db" => {
+                i += 1;
+                match_rms_db = Some(parse_f32_arg(args, i, "--match-rms-db", -80.0, 0.0));
+            }
             arg if !arg.starts_with('-') && !explicit_name => {
                 demo_name = arg.to_string();
                 explicit_name = true;
@@ -683,10 +870,12 @@ fn cmd_demo(args: &[String]) {
 
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
-    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    master.apply(&mut engine);
+    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    let (normalize_out, match_rms_capped) = prepare_output(&mut samples, normalize, match_rms_db);
 
     if let Some(ref p) = out_path {
-        write_wav_file(p, sample_rate, &samples, normalize).unwrap_or_else(|e| die(&e));
+        write_wav_file(p, sample_rate, &samples, normalize_out).unwrap_or_else(|e| die(&e));
         println!(
             "Rendered demo '{}' ({:.2}s) -> {}",
             demo.id,
@@ -694,18 +883,25 @@ fn cmd_demo(args: &[String]) {
             p.display()
         );
     }
+    print_master_summary(
+        &engine,
+        &samples,
+        normalize_out,
+        match_rms_db,
+        match_rms_capped,
+    );
     if do_play {
         println!(
             "Playing demo '{}' — {} ({})...",
             demo.id, demo.title_en, demo.title_ja
         );
-        play_samples(sample_rate, &samples, normalize).unwrap_or_else(|e| die(&e));
+        play_samples(sample_rate, &samples, normalize_out).unwrap_or_else(|e| die(&e));
     }
 }
 
 fn cmd_render(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>]");
+        die("usage: sound-hall render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
     }
     let input = PathBuf::from(&args[0]);
     let mut out_path: Option<PathBuf> = None;
@@ -714,6 +910,8 @@ fn cmd_render(args: &[String]) {
     let mut normalize = false;
     let mut humanize_amount: Option<f32> = None;
     let mut humanize_seed = HumanizeConfig::default().seed;
+    let mut master = MasterOptions::default();
+    let mut match_rms_db: Option<f32> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -738,6 +936,22 @@ fn cmd_render(args: &[String]) {
                 i += 1;
                 humanize_seed = parse_u64_arg(args, i, "--humanize-seed");
             }
+            "--master" => {
+                i += 1;
+                master.mode = parse_master_dynamics(require_arg(args, i, "--master"));
+            }
+            "--headroom-db" => {
+                i += 1;
+                master.headroom_db = Some(parse_f32_arg(args, i, "--headroom-db", -24.0, 0.0));
+            }
+            "--ceiling-db" => {
+                i += 1;
+                master.ceiling_db = Some(parse_f32_arg(args, i, "--ceiling-db", -12.0, 0.0));
+            }
+            "--match-rms-db" => {
+                i += 1;
+                match_rms_db = Some(parse_f32_arg(args, i, "--match-rms-db", -80.0, 0.0));
+            }
             other => die(&format!("unknown option for render: {other}")),
         }
         i += 1;
@@ -748,11 +962,13 @@ fn cmd_render(args: &[String]) {
     let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
+    master.apply(&mut engine);
 
     let t0 = Instant::now();
-    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    write_wav_file(&out, sample_rate, &samples, normalize).unwrap_or_else(|e| die(&e));
+    let (normalize_out, match_rms_capped) = prepare_output(&mut samples, normalize, match_rms_db);
+    write_wav_file(&out, sample_rate, &samples, normalize_out).unwrap_or_else(|e| die(&e));
 
     println!(
         "Rendered {} ({} tracks, {:.2}s audio) -> {} in {:.1} ms",
@@ -762,17 +978,26 @@ fn cmd_render(args: &[String]) {
         out.display(),
         elapsed_ms
     );
+    print_master_summary(
+        &engine,
+        &samples,
+        normalize_out,
+        match_rms_db,
+        match_rms_capped,
+    );
 }
 
 fn cmd_play(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>]");
+        die("usage: sound-hall play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
     }
     let input = PathBuf::from(&args[0]);
     let mut sample_rate = 44100u32;
     let mut reverb = 0.30_f32;
     let mut humanize_amount: Option<f32> = None;
     let mut humanize_seed = HumanizeConfig::default().seed;
+    let mut master = MasterOptions::default();
+    let mut match_rms_db: Option<f32> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -791,6 +1016,22 @@ fn cmd_play(args: &[String]) {
                 i += 1;
                 humanize_seed = parse_u64_arg(args, i, "--humanize-seed");
             }
+            "--master" => {
+                i += 1;
+                master.mode = parse_master_dynamics(require_arg(args, i, "--master"));
+            }
+            "--headroom-db" => {
+                i += 1;
+                master.headroom_db = Some(parse_f32_arg(args, i, "--headroom-db", -24.0, 0.0));
+            }
+            "--ceiling-db" => {
+                i += 1;
+                master.ceiling_db = Some(parse_f32_arg(args, i, "--ceiling-db", -12.0, 0.0));
+            }
+            "--match-rms-db" => {
+                i += 1;
+                match_rms_db = Some(parse_f32_arg(args, i, "--match-rms-db", -80.0, 0.0));
+            }
             other => die(&format!("unknown option for play: {other}")),
         }
         i += 1;
@@ -800,13 +1041,22 @@ fn cmd_play(args: &[String]) {
     let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
-    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    master.apply(&mut engine);
+    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    let (normalize_out, match_rms_capped) = prepare_output(&mut samples, true, match_rms_db);
+    print_master_summary(
+        &engine,
+        &samples,
+        normalize_out,
+        match_rms_db,
+        match_rms_capped,
+    );
     println!(
         "Playing {} ({:.2}s)...",
         input.display(),
         song.duration_secs
     );
-    play_samples(sample_rate, &samples, true).unwrap_or_else(|e| die(&e));
+    play_samples(sample_rate, &samples, normalize_out).unwrap_or_else(|e| die(&e));
 }
 
 fn cmd_benchmark(args: &[String]) {

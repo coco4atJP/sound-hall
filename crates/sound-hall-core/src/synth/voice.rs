@@ -360,7 +360,7 @@ impl Voice {
                     adsr.trigger();
                     EngineRuntime::Modal {
                         params: p,
-                        bank: Box::new(ModalBank::new(
+                        bank: Box::new(ModalBank::new_with_strike(
                             p.modes,
                             base_hz,
                             sr,

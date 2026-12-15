@@ -235,7 +235,7 @@ impl DrumVoice {
                 noise_amt,
                 strike_position,
                 ..
-            } => Some(ModalBank::new(
+            } => Some(ModalBank::new_with_strike(
                 modes,
                 base_hz,
                 sr,

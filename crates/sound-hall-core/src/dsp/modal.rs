@@ -32,9 +32,8 @@ impl ModeSpec {
 /// Bank of up to [`MAX_MODES`] parallel 2-pole resonant modes with mallet/hammer excitation.
 ///
 /// Mode gains combine the table amplitude with a velocity-dependent spectral tilt and a
-/// strike-position nodal pattern, then are energy-normalised over the active modes so that
-/// richer tables, harder/softer strikes and position changes redistribute timbre without
-/// changing overall modal energy. Close-frequency modes (beating doublets) are kept as
+/// strike-position nodal pattern, then are normalised to the authored gain norm of the active
+/// modes. Velocity and position redistribute timbre without erasing the authored level. Close-frequency modes (beating doublets) are kept as
 /// separate resonators — nothing is merged or deduplicated — so they beat naturally in the
 /// rendered signal.
 #[derive(Clone, Debug)]
@@ -65,8 +64,36 @@ pub struct ModalBank {
 }
 
 impl ModalBank {
+    /// Build a bank with a centered strike.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        modes: &[ModeSpec],
+        freq: f32,
+        sr: f32,
+        velocity: f32,
+        mallet_hardness: f32,
+        noise_amt: f32,
+        tremolo_hz: f32,
+        tremolo_depth: f32,
+        seed: u64,
+    ) -> Self {
+        Self::new_with_strike(
+            modes,
+            freq,
+            sr,
+            velocity,
+            STRIKE_CENTER,
+            mallet_hardness,
+            noise_amt,
+            tremolo_hz,
+            tremolo_depth,
+            seed,
+        )
+    }
+
+    /// Build a bank with explicit strike position (center to edge).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_strike(
         modes: &[ModeSpec],
         freq: f32,
         sr: f32,
@@ -127,10 +154,11 @@ impl ModalBank {
         self.cached_freq = freq;
         self.cached_sr = sr;
 
-        // Velocity tilt + strike-position coupling per active mode, then unit-energy
-        // normalisation so none of those controls (nor a larger mode table) blows up level.
+        // Keep the authored gain norm: unit normalisation would make a table
+        // intentionally authored 20 dB quieter just as loud as a full-scale one.
         let mut mode_amps = [0.0_f32; MAX_MODES];
         let mut energy = 0.0_f32;
+        let mut authored_energy = 0.0_f32;
         for i in 0..self.mode_count {
             let spec = self.specs[i];
             let f = freq * spec.ratio;
@@ -143,9 +171,10 @@ impl ModalBank {
             let amp = spec.amp * self.velocity_weight(spec.ratio) * self.strike_weight(i);
             mode_amps[i] = amp;
             energy += amp * amp;
+            authored_energy += spec.amp * spec.amp;
         }
-        let inv_rms = if energy > 1e-12 {
-            energy.sqrt().recip()
+        let gain_comp = if energy > 0.0 {
+            (authored_energy / energy).sqrt()
         } else {
             0.0
         };
@@ -161,7 +190,7 @@ impl ModalBank {
             let freq_damp = (440.0 / f.max(120.0)).powf(0.18).clamp(0.35, 1.35);
             let decay = (spec.decay * freq_damp).max(0.003);
             let r = (-1.0 / (decay * sr)).exp().clamp(0.0, 0.99997);
-            self.g[i] = mode_amps[i] * inv_rms * w.sin();
+            self.g[i] = mode_amps[i] * gain_comp * w.sin();
             self.a1[i] = 2.0 * r * w.cos();
             self.a2[i] = r * r;
         }
@@ -282,7 +311,7 @@ mod tests {
             ModeSpec::new(3.98, 0.3, 0.12),
             ModeSpec::new(9.2, 0.1, 0.05),
         ];
-        let mut bank = ModalBank::new(
+        let mut bank = ModalBank::new_with_strike(
             &modes,
             440.0,
             44100.0,
@@ -361,11 +390,22 @@ mod tests {
                 0.35,
             )
         });
-        let mut full = ModalBank::new(&modes, freq, sr, 1.0, STRIKE_CENTER, 0.95, 0.0, 0.0, 0.0, 5);
+        let mut full = ModalBank::new_with_strike(
+            &modes,
+            freq,
+            sr,
+            1.0,
+            STRIKE_CENTER,
+            0.95,
+            0.0,
+            0.0,
+            0.0,
+            5,
+        );
         let signal = render_bank(&mut full, freq, sr, 8192);
         assert!(rms(&signal) > 1e-4);
 
-        let mut truncated = ModalBank::new(
+        let mut truncated = ModalBank::new_with_strike(
             &modes[..10],
             freq,
             sr,
@@ -394,6 +434,27 @@ mod tests {
     }
 
     #[test]
+    fn authored_modal_level_is_preserved() {
+        let render = |amp| {
+            let modes = [ModeSpec::new(1.0, amp, 0.3)];
+            let mut bank = ModalBank::new_with_strike(
+                &modes,
+                440.0,
+                44100.0,
+                1.0,
+                STRIKE_CENTER,
+                0.8,
+                0.0,
+                0.0,
+                0.0,
+                7,
+            );
+            rms(&render_bank(&mut bank, 440.0, 44100.0, 4096))
+        };
+        assert!((render(0.1) / render(1.0) - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
     fn velocity_excites_higher_modes() {
         let sr = 44100.0_f32;
         let freq = 220.0_f32;
@@ -405,8 +466,18 @@ mod tests {
             ModeSpec::new(6.0, 0.35, 0.18),
         ];
         let render_vel = |vel: f32| {
-            let mut bank =
-                ModalBank::new(&modes, freq, sr, vel, STRIKE_CENTER, 1.0, 0.0, 0.0, 0.0, 17);
+            let mut bank = ModalBank::new_with_strike(
+                &modes,
+                freq,
+                sr,
+                vel,
+                STRIKE_CENTER,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                17,
+            );
             render_bank(&mut bank, freq, sr, 11025)
         };
         let soft = render_vel(0.18);
@@ -432,7 +503,8 @@ mod tests {
             ModeSpec::new(ratios[i], amps[i], 0.35 - i as f32 * 0.02)
         });
         let render_pos = |pos: f32| {
-            let mut bank = ModalBank::new(&modes, freq, sr, 0.9, pos, 0.95, 0.0, 0.0, 0.0, 23);
+            let mut bank =
+                ModalBank::new_with_strike(&modes, freq, sr, 0.9, pos, 0.95, 0.0, 0.0, 0.0, 23);
             render_bank(&mut bank, freq, sr, 17640)
         };
         let center = render_pos(STRIKE_CENTER);
@@ -454,7 +526,18 @@ mod tests {
         let freq = 220.0_f32;
         // Two modes 0.4 % apart (0.88 Hz beat) must stay separate resonators.
         let modes = [ModeSpec::new(1.0, 0.5, 2.0), ModeSpec::new(1.004, 0.5, 2.0)];
-        let mut bank = ModalBank::new(&modes, freq, sr, 1.0, STRIKE_CENTER, 0.95, 0.0, 0.0, 0.0, 9);
+        let mut bank = ModalBank::new_with_strike(
+            &modes,
+            freq,
+            sr,
+            1.0,
+            STRIKE_CENTER,
+            0.95,
+            0.0,
+            0.0,
+            0.0,
+            9,
+        );
         let signal = render_bank(&mut bank, freq, sr, (1.4 * sr) as usize);
         let win = (0.08 * sr) as usize;
         let hop = (0.03 * sr) as usize;

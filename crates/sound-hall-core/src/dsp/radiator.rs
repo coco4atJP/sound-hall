@@ -206,33 +206,68 @@ impl BodyKind {
     /// The statistical description of this body.
     pub fn spec(self) -> RadiatorSpec {
         let q = |x: f32| (x * 100.0).round() as i32;
-        let (id, spacing, eta, seconds, seed) = match self {
-            // Violin-family bodies: modal spacing scales with plate area.
+        let (id, spacing, eta, f_min, seconds, seed) = match self {
+            // Violin-family bodies: `s` is the linear body scale (1 = violin). Larger
+            // bodies have lower modes, denser modal spacing and a little more damping;
+            // thickness and density proxies vary gently with the box size.
             BodyKind::Bowed(s) => {
-                let s = s.clamp(0.15, 1.5);
+                let s = (s.clamp(0.15, 1.5) * 100.0).round() / 100.0;
+                let thickness = 0.80 + 0.20 * s.sqrt();
+                let density = 0.95 + 0.06 * s;
+                let eta_mult = 0.94 + 0.06 * s;
+                let base = [0.018, 0.02, 0.006];
                 (
                     format!("bowed{}", q(s)),
-                    32.0 * s,
-                    [0.018, 0.02, 0.006],
-                    0.3,
+                    32.0 * s * thickness / density.sqrt(),
+                    [base[0] * eta_mult, base[1] * eta_mult, base[2] * eta_mult],
+                    (115.0 * s.powf(0.75) * (thickness / density).sqrt()).clamp(35.0, 180.0),
+                    (0.26 + 0.06 * s).clamp(0.25, 0.35),
                     0x7105,
                 )
             }
-            BodyKind::Guitar(s) => (
-                format!("guitar{}", q(s)),
-                24.0 / s.max(0.3),
-                [0.015, 0.02, 0.005],
-                0.35,
-                0x6017,
+            // Guitar-like boxes: `s` is size relative to a classical guitar (larger = bigger
+            // box, thicker top, slightly denser modes and lower fundamental).
+            BodyKind::Guitar(s) => {
+                let s = (s.clamp(0.3, 2.0) * 100.0).round() / 100.0;
+                let thickness = 0.80 + 0.20 * s;
+                let density = 0.95 + 0.05 * s;
+                let eta_mult = 0.92 + 0.08 * s;
+                let base = [0.015, 0.02, 0.005];
+                (
+                    format!("guitar{}", q(s)),
+                    24.0 * thickness / (s * density.sqrt()),
+                    [base[0] * eta_mult, base[1] * eta_mult, base[2] * eta_mult],
+                    (110.0 / s.sqrt() * (thickness / density).sqrt()).clamp(45.0, 180.0),
+                    (0.30 + 0.06 * s).clamp(0.30, 0.48),
+                    0x6017,
+                )
+            }
+            // Long soundboards (harp, koto, dulcimer): size scales area and thickness while
+            // density stays closer to a thin resonant plate.
+            BodyKind::Board(s) => {
+                let s = (s.clamp(0.3, 2.0) * 100.0).round() / 100.0;
+                let thickness = 0.78 + 0.22 * s;
+                let density = 0.94 + 0.06 * s;
+                let eta_mult = 0.90 + 0.10 * s;
+                let base = [0.02, 0.02, 0.006];
+                (
+                    format!("board{}", q(s)),
+                    16.0 * thickness / (s * density.sqrt()),
+                    [base[0] * eta_mult, base[1] * eta_mult, base[2] * eta_mult],
+                    (105.0 / s.sqrt() * (thickness / density).sqrt()).clamp(45.0, 160.0),
+                    (0.34 + 0.08 * s).clamp(0.30, 0.55),
+                    0xB0A2,
+                )
+            }
+            // Tensioned skin head or gourd resonator: high damping, high modal spacing.
+            BodyKind::Skin => (
+                "skin".to_string(),
+                45.0,
+                [0.07, 0.03, 0.01],
+                135.0,
+                0.25,
+                0x5C17,
             ),
-            BodyKind::Board(s) => (
-                format!("board{}", q(s)),
-                16.0 / s.max(0.3),
-                [0.02, 0.02, 0.006],
-                0.4,
-                0xB0A2,
-            ),
-            BodyKind::Skin => ("skin".to_string(), 45.0, [0.07, 0.03, 0.01], 0.25, 0x5C17),
         };
         RadiatorSpec {
             id,
@@ -251,7 +286,7 @@ impl BodyKind {
                 },
             ],
             eta,
-            f_min: 120.0,
+            f_min,
             target: body_target,
             seconds,
             rho_floor: 0.25,
@@ -264,6 +299,43 @@ impl BodyKind {
             seed,
             region_seed: seed ^ 0x0B0A_2D00,
         }
+    }
+}
+
+/// Light nonlinear coloration for the radiator/body output.
+///
+/// A real wooden box or skin head radiates slightly nonlinearly: loud transients compress
+/// and pick up a little harmonic colour. This stateless stage applies a gentle `tanh`
+/// saturation with unity small-signal gain, with a drive derived from the body kind/size.
+/// It cannot feed back into the strings, stays bounded for any input, and ignores non-finite
+/// samples.
+#[derive(Clone, Debug)]
+pub struct BodyColor {
+    drive: f32,
+    inv_drive: f32,
+}
+
+impl BodyColor {
+    pub fn new(kind: BodyKind) -> Self {
+        let drive = match kind {
+            BodyKind::Bowed(s) => (1.04 + 0.06 * s.clamp(0.15, 1.5)).clamp(1.0, 1.4),
+            BodyKind::Guitar(s) => (1.08 + 0.05 * s.clamp(0.3, 2.0)).clamp(1.0, 1.4),
+            BodyKind::Board(s) => (1.06 + 0.04 * s.clamp(0.3, 2.0)).clamp(1.0, 1.4),
+            BodyKind::Skin => 1.26,
+        };
+        Self {
+            drive,
+            inv_drive: 1.0 / drive,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, xl: f32, xr: f32) -> (f32, f32) {
+        let xl = if xl.is_finite() { xl } else { 0.0 };
+        let xr = if xr.is_finite() { xr } else { 0.0 };
+        let l = (xl * self.drive).tanh() * self.inv_drive;
+        let r = (xr * self.drive).tanh() * self.inv_drive;
+        (l, r)
     }
 }
 
@@ -286,6 +358,52 @@ mod tests {
             let e: f32 =
                 l.iter().map(|x| x * x).sum::<f32>() + r.iter().map(|x| x * x).sum::<f32>();
             assert!((e / 2.0 - 1.0).abs() < 0.3, "{kind:?} energy {e}");
+        }
+    }
+
+    #[test]
+    fn body_specs_scale_with_size_density_and_thickness() {
+        let small = BodyKind::Guitar(0.7).spec();
+        let large = BodyKind::Guitar(1.6).spec();
+        assert!(
+            large.layers[0].spacing < small.layers[0].spacing,
+            "larger body should have denser modes: {} vs {}",
+            large.layers[0].spacing,
+            small.layers[0].spacing
+        );
+        assert!(large.f_min < small.f_min);
+        assert!(large.eta[0] > small.eta[0]);
+        assert!(large.seconds > small.seconds);
+
+        let small_board = BodyKind::Board(0.6).spec();
+        let large_board = BodyKind::Board(1.4).spec();
+        assert!(large_board.layers[0].spacing < small_board.layers[0].spacing);
+        assert!(large_board.f_min < small_board.f_min);
+
+        // The cache id stays consistent with the quantised size used by the spec.
+        assert_eq!(
+            BodyKind::Guitar(1.0).spec().id,
+            BodyKind::Guitar(1.004).spec().id
+        );
+    }
+
+    #[test]
+    fn body_color_is_subtle_bounded_and_safe() {
+        for kind in [
+            BodyKind::Bowed(1.0),
+            BodyKind::Guitar(1.0),
+            BodyKind::Board(1.0),
+            BodyKind::Skin,
+        ] {
+            let mut c = BodyColor::new(kind);
+            let (l, r) = c.process(0.1, -0.1);
+            assert!((l - 0.1).abs() < 0.005, "{kind:?} low-level gain {l}");
+            assert!((r + 0.1).abs() < 0.005, "{kind:?} low-level gain {r}");
+            let (l, r) = c.process(2.0, -2.0);
+            assert!(l.is_finite() && r.is_finite());
+            assert!(l > 0.5 && l < 0.9, "{kind:?} saturation {l}");
+            assert!(r < -0.5 && r > -0.9, "{kind:?} saturation {r}");
+            assert_eq!(c.process(f32::NAN, f32::INFINITY), (0.0, 0.0));
         }
     }
 }

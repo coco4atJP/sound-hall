@@ -2,7 +2,7 @@ use crate::dsp::convolver::StereoConvolver;
 use crate::dsp::effects::{HallReverb, MasterLimiter, StereoChorus};
 use crate::dsp::filter::{SvfFilter, SvfMode};
 use crate::dsp::math::equal_power_pan;
-use crate::dsp::radiator::{radiator_irs, BodyKind};
+use crate::dsp::radiator::{radiator_irs, BodyColor, BodyKind};
 use crate::midi::event::MidiEvent;
 use crate::piano::soundboard::REGIONS as BOARD_REGIONS;
 use crate::piano::{Soundboard, SympatheticStrings};
@@ -30,6 +30,8 @@ const BOARD_GAIN: f32 = 1.0;
 struct ChannelBody {
     kind: BodyKind,
     conv: StereoConvolver,
+    /// Light saturation/compression of the radiated body output.
+    color: BodyColor,
     /// Samples left until the body has stopped ringing.
     active: u32,
     tail: u32,
@@ -54,6 +56,7 @@ impl ChannelBody {
         Self {
             kind,
             conv: StereoConvolver::new(l, r),
+            color: BodyColor::new(kind),
             active: 0,
             tail: l.len() as u32 + StereoConvolver::latency() as u32,
             rev: 0.3,
@@ -69,7 +72,7 @@ impl ChannelBody {
         self.lp_l += self.lp_k * (xl - self.lp_l);
         self.lp_r += self.lp_k * (xr - self.lp_r);
         let (wl, wr) = self.conv.process(xl, xr);
-        (wl + self.lp_l, wr + self.lp_r)
+        self.color.process(wl + self.lp_l, wr + self.lp_r)
     }
 }
 

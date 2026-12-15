@@ -81,7 +81,7 @@ enum EngineRuntime {
     },
     Modal {
         params: ModalParams,
-        bank: ModalBank,
+        bank: Box<ModalBank>,
         adsr: Adsr,
         elapsed: f32,
         re_struck: bool,
@@ -360,17 +360,18 @@ impl Voice {
                     adsr.trigger();
                     EngineRuntime::Modal {
                         params: p,
-                        bank: ModalBank::new(
+                        bank: Box::new(ModalBank::new_with_strike(
                             p.modes,
                             base_hz,
                             sr,
                             velocity,
+                            p.strike_position,
                             p.mallet_hardness,
                             p.noise_amt,
                             p.tremolo_hz,
                             p.tremolo_depth,
                             seed,
-                        ),
+                        )),
                         adsr,
                         elapsed: 0.0,
                         re_struck: false,

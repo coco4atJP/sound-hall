@@ -6,50 +6,103 @@ use crate::synth::patch::{
 };
 
 const CELESTA_MODES: &[ModeSpec] = &[
+    // Tuned free-free bar partials (1 : 2.756 : 5.404 : 8.93) plus weak upper inharmonic
+    // overtones and a soft resonator octave; the extra modes fade quickly.
     ModeSpec::new(1.0, 1.0, 0.95),
+    ModeSpec::new(2.0, 0.06, 0.70),
     ModeSpec::new(2.756, 0.28, 0.45),
     ModeSpec::new(5.404, 0.12, 0.22),
     ModeSpec::new(8.93, 0.05, 0.10),
+    ModeSpec::new(11.85, 0.025, 0.06),
+    ModeSpec::new(15.3, 0.015, 0.04),
+    ModeSpec::new(19.6, 0.008, 0.025),
 ];
 
 const GLOCK_MODES: &[ModeSpec] = &[
+    // Steel bar partials 1 : 2.756 : 5.404 : 8.933 with upper inharmonic shimmer.
     ModeSpec::new(1.0, 1.0, 1.35),
+    ModeSpec::new(2.0, 0.05, 0.90),
     ModeSpec::new(2.756, 0.35, 0.72),
     ModeSpec::new(5.404, 0.18, 0.38),
     ModeSpec::new(8.933, 0.08, 0.18),
+    ModeSpec::new(11.9, 0.04, 0.10),
+    ModeSpec::new(15.4, 0.025, 0.065),
+    ModeSpec::new(19.8, 0.014, 0.045),
 ];
 
 const MUSICBOX_MODES: &[ModeSpec] = &[
+    // Comb tine: fundamental, tuned 4.02 / 9.85 partials, and weaker high overtones.
     ModeSpec::new(1.0, 1.0, 0.85),
     ModeSpec::new(4.02, 0.26, 0.28),
+    ModeSpec::new(6.27, 0.10, 0.14),
     ModeSpec::new(9.85, 0.10, 0.12),
+    ModeSpec::new(13.3, 0.04, 0.06),
+    ModeSpec::new(17.6, 0.025, 0.04),
+    ModeSpec::new(22.1, 0.012, 0.025),
+    ModeSpec::new(27.4, 0.006, 0.016),
 ];
 
 const VIBES_MODES: &[ModeSpec] = &[
+    // Aluminum bar partials 1 : 3.99 : 9.42 : 15.8 : 22.4 with a hollow resonator octave
+    // and a slight doublet split on the second partial for shimmer.
     ModeSpec::new(1.0, 1.0, 1.55),
+    ModeSpec::new(2.0, 0.035, 1.10),
     ModeSpec::new(3.99, 0.28, 0.55),
+    ModeSpec::new(3.993, 0.05, 0.52),
     ModeSpec::new(9.42, 0.08, 0.20),
+    ModeSpec::new(15.8, 0.035, 0.11),
+    ModeSpec::new(22.4, 0.018, 0.065),
+    ModeSpec::new(29.6, 0.009, 0.040),
 ];
 
 const MARIMBA_MODES: &[ModeSpec] = &[
+    // Rosewood bar tuned partials 1 : 4 : 9.2 dominate; only faint high bar/cavity modes.
     ModeSpec::new(1.0, 1.0, 0.34),
+    ModeSpec::new(2.0, 0.035, 0.16),
     ModeSpec::new(4.0, 0.28, 0.13),
+    ModeSpec::new(5.60, 0.020, 0.08),
     ModeSpec::new(9.2, 0.07, 0.05),
+    ModeSpec::new(14.2, 0.02, 0.03),
+    ModeSpec::new(20.5, 0.01, 0.02),
 ];
 
 const XYLOPHONE_MODES: &[ModeSpec] = &[
+    // Wooden bar tuned partials 1 : 3 : 6.2 plus quick, weak upper inharmonic modes.
     ModeSpec::new(1.0, 1.0, 0.18),
     ModeSpec::new(3.0, 0.42, 0.09),
     ModeSpec::new(6.2, 0.18, 0.045),
+    ModeSpec::new(9.9, 0.05, 0.028),
+    ModeSpec::new(14.5, 0.025, 0.018),
+    ModeSpec::new(20.3, 0.012, 0.011),
+    ModeSpec::new(24.8, 0.008, 0.008),
 ];
 
 const TUBULAR_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 0.85, 2.2),
-    ModeSpec::new(1.505, 0.48, 1.8),
-    ModeSpec::new(2.01, 0.62, 1.65),
+    // Cast-bronze chime partials: hum (0.5), prime (1.0), tierce (1.2), quint (1.505),
+    // nominal (2.01) and duodeciem (3.03), followed by upper inharmonic partials with
+    // progressively shorter decays. Detuned doublets at the prime (1.0022) and nominal
+    // (2.0135) stay as separate resonators so they beat slowly ("unari").
+    ModeSpec::new(0.5, 0.16, 2.35),
+    ModeSpec::new(1.0, 0.85, 2.20),
+    ModeSpec::new(1.0022, 0.20, 2.00),
+    ModeSpec::new(1.2, 0.28, 1.90),
+    ModeSpec::new(1.505, 0.45, 1.80),
+    ModeSpec::new(2.01, 0.55, 1.65),
+    ModeSpec::new(2.0135, 0.14, 1.50),
     ModeSpec::new(2.48, 0.36, 1.35),
-    ModeSpec::new(3.03, 0.25, 1.05),
-    ModeSpec::new(4.12, 0.16, 0.72),
+    ModeSpec::new(2.66, 0.18, 1.20),
+    ModeSpec::new(3.03, 0.22, 1.05),
+    ModeSpec::new(3.50, 0.14, 0.90),
+    ModeSpec::new(4.12, 0.17, 0.72),
+    ModeSpec::new(4.72, 0.12, 0.60),
+    ModeSpec::new(5.38, 0.10, 0.50),
+    ModeSpec::new(6.18, 0.08, 0.42),
+    ModeSpec::new(7.12, 0.065, 0.35),
+    ModeSpec::new(8.24, 0.05, 0.29),
+    ModeSpec::new(9.55, 0.04, 0.24),
+    ModeSpec::new(11.1, 0.03, 0.20),
+    ModeSpec::new(12.9, 0.022, 0.16),
+    ModeSpec::new(15.1, 0.016, 0.13),
 ];
 
 pub const PRESETS_0_15: [PresetMetadata; 16] = [
@@ -272,6 +325,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: CELESTA_MODES,
             mallet_hardness: 0.48,
             noise_amt: 0.05,
+            strike_position: 0.20,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.28,
@@ -293,6 +347,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: GLOCK_MODES,
             mallet_hardness: 0.92,
             noise_amt: 0.08,
+            strike_position: 0.22,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.90,
@@ -314,6 +369,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: MUSICBOX_MODES,
             mallet_hardness: 0.95,
             noise_amt: 0.03,
+            strike_position: 0.20,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.85,
@@ -335,6 +391,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: VIBES_MODES,
             mallet_hardness: 0.56,
             noise_amt: 0.04,
+            strike_position: 0.25,
             tremolo_hz: 5.5,
             tremolo_depth: 0.45,
             release_time: 0.45,
@@ -356,6 +413,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: MARIMBA_MODES,
             mallet_hardness: 0.42,
             noise_amt: 0.08,
+            strike_position: 0.28,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.35,
@@ -377,6 +435,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: XYLOPHONE_MODES,
             mallet_hardness: 0.88,
             noise_amt: 0.14,
+            strike_position: 0.30,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.22,
@@ -398,6 +457,7 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
             modes: TUBULAR_MODES,
             mallet_hardness: 0.78,
             noise_amt: 0.06,
+            strike_position: 0.40,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 1.4,

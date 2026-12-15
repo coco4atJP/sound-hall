@@ -272,4 +272,129 @@ mod tests {
             assert!(!d.name_ja.is_empty());
         }
     }
+
+    #[test]
+    fn modal_presets_are_expanded_and_metal_tables_beat() {
+        use crate::dsp::modal::{ModeSpec, MAX_MODES};
+        use crate::synth::drum::DrumModelKind;
+        use crate::synth::patch::SynthEngineKind;
+
+        fn modes_of(p: &PresetMetadata) -> &'static [ModeSpec] {
+            match p.patch {
+                SynthEngineKind::ModalPercussion(m) => m.modes,
+                _ => panic!("{} is not a modal preset", p.name_en),
+            }
+        }
+        fn has_beating_pair(modes: &[ModeSpec]) -> bool {
+            modes.iter().enumerate().any(|(i, a)| {
+                modes[i + 1..]
+                    .iter()
+                    .any(|b| (a.ratio - b.ratio).abs() / a.ratio.max(1e-6) < 0.005)
+            })
+        }
+
+        // Key instruments named in the issue: rich tables now that MAX_MODES = 32.
+        let key_presets: [(&str, &PresetMetadata, usize); 4] = [
+            ("Tubular Bells", get_preset(14), 16),
+            ("Timpani", get_preset(47), 14),
+            ("Taiko Drum", get_preset(116), 14),
+            ("Mokugyo", get_bank_preset(WAGAKKI_BANK, 20), 14),
+        ];
+        for (label, preset, min_modes) in key_presets {
+            let modes = modes_of(preset);
+            assert!(
+                modes.len() >= min_modes,
+                "{label} has only {} modes (expected >= {min_modes})",
+                modes.len()
+            );
+            assert!(
+                modes.len() <= MAX_MODES,
+                "{label} has {} modes, exceeds MAX_MODES={MAX_MODES}",
+                modes.len()
+            );
+        }
+        assert!(
+            has_beating_pair(modes_of(get_preset(14))),
+            "tubular bells must beat"
+        );
+
+        // Bell/cymbal/gong-like modal presets carry at least one detuned doublet.
+        let beating_presets = [
+            ("Tubular Bells", get_preset(14)),
+            ("Tinkle Bell", get_preset(112)),
+            ("Agogo", get_preset(113)),
+            ("Steel Drums", get_preset(114)),
+            ("Orchestral Tam-Tam", get_bank_preset(ORCHESTRA_BANK, 24)),
+            ("Crotales", get_bank_preset(ORCHESTRA_BANK, 25)),
+            ("Orchestral Chimes", get_bank_preset(ORCHESTRA_BANK, 26)),
+            ("Orchestral Triangle", get_bank_preset(ORCHESTRA_BANK, 27)),
+            ("Atarigane", get_bank_preset(WAGAKKI_BANK, 18)),
+            ("Rin", get_bank_preset(WAGAKKI_BANK, 21)),
+            ("Suzu", get_bank_preset(WAGAKKI_BANK, 22)),
+        ];
+        for (label, preset) in beating_presets {
+            let modes = modes_of(preset);
+            assert!(
+                has_beating_pair(modes),
+                "{label} ({}) should contain a close detuned pair",
+                preset.name_en
+            );
+        }
+
+        // Every modal preset fits in the bank (no silent truncation).
+        for preset in all_bank_presets() {
+            if let SynthEngineKind::ModalPercussion(_) = preset.patch {
+                let modes = modes_of(preset);
+                assert!(!modes.is_empty());
+                assert!(
+                    modes.len() <= MAX_MODES,
+                    "GM/bank #{} {} has {} modes > MAX_MODES",
+                    preset.program,
+                    preset.name_en,
+                    modes.len()
+                );
+            }
+        }
+
+        // GM drum modal tables: metal ones expanded with inharmonic partials + beating pair,
+        // membrane ones expanded with Bessel-style ratios; all fit within MAX_MODES.
+        const METAL_DRUM_NOTES: [u8; 6] = [53, 56, 67, 68, 80, 81]; // ride bell, cowbell, agogo, triangles
+        const MEMBRANE_DRUM_NOTES: [u8; 5] = [60, 61, 63, 64, 65]; // bongos, congas, timbale
+        for drum in GM_DRUMS.iter() {
+            let DrumModelKind::ModalDrum { modes, .. } = drum.model else {
+                continue;
+            };
+            assert!(
+                modes.len() <= MAX_MODES,
+                "drum {} ({}) has {} modes > MAX_MODES",
+                drum.note,
+                drum.name_en,
+                modes.len()
+            );
+            if METAL_DRUM_NOTES.contains(&drum.note) {
+                assert!(
+                    modes.len() >= 10,
+                    "metal drum {} ({}) has only {} modes",
+                    drum.note,
+                    drum.name_en,
+                    modes.len()
+                );
+                assert!(
+                    has_beating_pair(modes),
+                    "metal drum {} ({}) should contain a beating pair",
+                    drum.note,
+                    drum.name_en
+                );
+            }
+            if MEMBRANE_DRUM_NOTES.contains(&drum.note) {
+                assert!(
+                    modes.len() >= 8,
+                    "membrane drum {} ({}) has only {} modes",
+                    drum.note,
+                    drum.name_en,
+                    modes.len()
+                );
+            }
+        }
+    }
 }

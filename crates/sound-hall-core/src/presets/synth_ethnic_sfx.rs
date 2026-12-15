@@ -9,42 +9,113 @@ use crate::synth::patch::{
 };
 
 const KALIMBA_MODES: &[ModeSpec] = &[
+    // Thumb-piano steel tine: strong fundamental, inharmonic tine overtones (2.78, 5.40...)
+    // and a few weak upper body/tine modes.
     ModeSpec::new(1.0, 1.0, 0.58),
     ModeSpec::new(2.78, 0.25, 0.18),
+    ModeSpec::new(4.90, 0.06, 0.10),
     ModeSpec::new(5.40, 0.08, 0.07),
+    ModeSpec::new(7.90, 0.045, 0.060),
+    ModeSpec::new(8.60, 0.03, 0.050),
+    ModeSpec::new(12.2, 0.015, 0.045),
+    ModeSpec::new(16.4, 0.009, 0.035),
+    ModeSpec::new(21.0, 0.005, 0.025),
 ];
 
 const TINKLE_MODES: &[ModeSpec] = &[
+    // Cluster of small detuned bells: inharmonic partials (1.86, 2.38, 3.42...) plus
+    // close doublets at 1.0/1.0022 and 2.38/2.384 for gentle beating.
     ModeSpec::new(1.0, 0.90, 0.72),
+    ModeSpec::new(1.0022, 0.28, 0.65),
+    ModeSpec::new(1.86, 0.35, 0.52),
     ModeSpec::new(2.38, 0.50, 0.42),
+    ModeSpec::new(2.384, 0.18, 0.39),
+    ModeSpec::new(3.42, 0.30, 0.32),
     ModeSpec::new(4.12, 0.28, 0.20),
+    ModeSpec::new(5.48, 0.16, 0.15),
     ModeSpec::new(6.85, 0.14, 0.10),
+    ModeSpec::new(8.62, 0.08, 0.075),
+    ModeSpec::new(10.8, 0.045, 0.055),
+    ModeSpec::new(13.4, 0.025, 0.040),
 ];
 
 const AGOGO_MODES: &[ModeSpec] = &[
+    // Two conical steel bells: bright inharmonic ratios with close beating doublets on the
+    // fundamental (1.0/1.0025) and third partial (2.84/2.846).
     ModeSpec::new(1.0, 1.0, 0.36),
+    ModeSpec::new(1.0025, 0.32, 0.34),
     ModeSpec::new(1.52, 0.45, 0.22),
     ModeSpec::new(2.84, 0.24, 0.12),
+    ModeSpec::new(2.846, 0.10, 0.11),
+    ModeSpec::new(3.71, 0.15, 0.08),
+    ModeSpec::new(4.33, 0.11, 0.060),
+    ModeSpec::new(5.07, 0.08, 0.045),
+    ModeSpec::new(6.21, 0.055, 0.035),
+    ModeSpec::new(7.48, 0.035, 0.026),
+    ModeSpec::new(9.02, 0.022, 0.020),
+    ModeSpec::new(10.9, 0.014, 0.015),
 ];
 
 const STEEL_DRUM_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.72),
-    ModeSpec::new(2.0, 0.55, 0.48),
-    ModeSpec::new(2.98, 0.28, 0.26),
-    ModeSpec::new(4.04, 0.14, 0.14),
+    // Tuned note area partials (1.0, 2.0, 2.98, 4.04) with slight doublet splitting, then
+    // the inharmonic halo of the surrounding pan surface and skirt.
+    ModeSpec::new(1.000, 1.00, 0.72),
+    ModeSpec::new(1.003, 0.20, 0.68),
+    ModeSpec::new(2.000, 0.55, 0.48),
+    ModeSpec::new(2.006, 0.14, 0.45),
+    ModeSpec::new(2.980, 0.28, 0.26),
+    ModeSpec::new(4.040, 0.14, 0.14),
+    ModeSpec::new(4.480, 0.10, 0.12),
+    ModeSpec::new(5.160, 0.085, 0.10),
+    ModeSpec::new(5.920, 0.070, 0.085),
+    ModeSpec::new(6.840, 0.055, 0.070),
+    ModeSpec::new(7.530, 0.045, 0.060),
+    ModeSpec::new(8.310, 0.036, 0.050),
+    ModeSpec::new(9.470, 0.028, 0.040),
+    ModeSpec::new(10.60, 0.022, 0.033),
+    ModeSpec::new(12.10, 0.016, 0.026),
+    ModeSpec::new(13.80, 0.012, 0.020),
+    ModeSpec::new(15.90, 0.008, 0.015),
+    ModeSpec::new(18.20, 0.005, 0.011),
 ];
 
 const WOODBLOCK_MODES: &[ModeSpec] = &[
+    // Hollow hardwood block: fundamental cavity/bar mode plus fast-decaying upper body modes.
     ModeSpec::new(1.0, 1.0, 0.075),
     ModeSpec::new(2.52, 0.36, 0.038),
     ModeSpec::new(4.18, 0.15, 0.020),
+    ModeSpec::new(5.84, 0.08, 0.014),
+    ModeSpec::new(7.31, 0.05, 0.010),
+    ModeSpec::new(9.12, 0.032, 0.0075),
+    ModeSpec::new(11.4, 0.02, 0.0055),
+    ModeSpec::new(14.2, 0.012, 0.0040),
+    ModeSpec::new(17.8, 0.007, 0.0030),
 ];
 
 const TAIKO_MODES: &[ModeSpec] = &[
-    ModeSpec::new(1.0, 1.0, 0.75),
-    ModeSpec::new(1.59, 0.52, 0.42),
-    ModeSpec::new(2.14, 0.26, 0.22),
-    ModeSpec::new(2.65, 0.14, 0.12),
+    // Barrel-shell taiko: Bessel membrane modes (1.00, 1.50/1.59, 2.14, 2.30, 2.65, 2.92,
+    // 3.16, 3.50...) mixed with lower shell/air cavity modes (1.22, 1.84) and upper head
+    // modes; the principal head tone retains its dominant amplitude and longest decay.
+    ModeSpec::new(1.00, 1.00, 0.78),
+    ModeSpec::new(1.22, 0.28, 0.62),
+    ModeSpec::new(1.50, 0.38, 0.55),
+    ModeSpec::new(1.59, 0.46, 0.48),
+    ModeSpec::new(1.84, 0.22, 0.40),
+    ModeSpec::new(2.14, 0.30, 0.32),
+    ModeSpec::new(2.30, 0.18, 0.27),
+    ModeSpec::new(2.44, 0.14, 0.24),
+    ModeSpec::new(2.65, 0.16, 0.18),
+    ModeSpec::new(2.92, 0.10, 0.13),
+    ModeSpec::new(3.16, 0.085, 0.10),
+    ModeSpec::new(3.50, 0.065, 0.078),
+    ModeSpec::new(3.60, 0.055, 0.070),
+    ModeSpec::new(4.06, 0.045, 0.055),
+    ModeSpec::new(4.23, 0.035, 0.046),
+    ModeSpec::new(4.60, 0.028, 0.038),
+    ModeSpec::new(5.10, 0.020, 0.031),
+    ModeSpec::new(5.75, 0.014, 0.024),
+    ModeSpec::new(6.40, 0.010, 0.018),
+    ModeSpec::new(7.15, 0.007, 0.014),
 ];
 
 pub const PRESETS_80_127: [PresetMetadata; 48] = [
@@ -979,6 +1050,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             modes: KALIMBA_MODES,
             mallet_hardness: 0.72,
             noise_amt: 0.08,
+            strike_position: 0.45,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.45,
@@ -1091,6 +1163,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             modes: TINKLE_MODES,
             mallet_hardness: 0.95,
             noise_amt: 0.06,
+            strike_position: 0.32,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.55,
@@ -1112,6 +1185,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             modes: AGOGO_MODES,
             mallet_hardness: 0.92,
             noise_amt: 0.10,
+            strike_position: 0.30,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.25,
@@ -1133,6 +1207,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             modes: STEEL_DRUM_MODES,
             mallet_hardness: 0.65,
             noise_amt: 0.07,
+            strike_position: 0.40,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.50,
@@ -1154,6 +1229,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             modes: WOODBLOCK_MODES,
             mallet_hardness: 0.94,
             noise_amt: 0.16,
+            strike_position: 0.35,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.08,
@@ -1175,6 +1251,7 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             modes: TAIKO_MODES,
             mallet_hardness: 0.45,
             noise_amt: 0.20,
+            strike_position: 0.16,
             tremolo_hz: 0.0,
             tremolo_depth: 0.0,
             release_time: 0.55,

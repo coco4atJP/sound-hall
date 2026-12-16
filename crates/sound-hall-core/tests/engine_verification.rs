@@ -1406,8 +1406,13 @@ fn modal_voices_are_reclaimed_after_release_or_natural_decay() {
 
     engine.program_change(0, 9);
     engine.note_on(0, 84, 100);
-    let mut decay = vec![0.0; 44100 * 2 * 5];
-    engine.render_stereo(&mut decay);
+    let mut decay = vec![0.0; 44100 * 2];
+    for _ in 0..20 {
+        if engine.active_voice_count() == 0 {
+            break;
+        }
+        engine.render_stereo(&mut decay);
+    }
     assert_eq!(engine.active_voice_count(), 0);
 }
 

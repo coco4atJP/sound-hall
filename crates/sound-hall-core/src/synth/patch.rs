@@ -157,6 +157,12 @@ pub struct WindParams {
     pub vibrato_rate: f32,
     pub vibrato_depth_cents: f32,
     pub drone_fifth: bool,
+    /// Number of players in a wind section (`1` = solo, the original single-bore behaviour).
+    /// Values above 1 add detuned unison players with individual vibrato, attack timing and
+    /// stereo placement.
+    pub section_voices: u8,
+    /// Total pitch spread across the section in cents (outer players at ± half the spread).
+    pub section_detune_cents: f32,
     /// Instrument voicing: spectral roll-off, dynamic brightness, radiation and formants.
     pub voicing: WindVoicing,
 }

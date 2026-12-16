@@ -259,6 +259,8 @@ const fn wind(
         vibrato_rate,
         vibrato_depth_cents,
         drone_fifth: false,
+        section_voices: 1,
+        section_detune_cents: 0.0,
         voicing,
     })
 }

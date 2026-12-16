@@ -105,6 +105,22 @@ const TUBULAR_MODES: &[ModeSpec] = &[
     ModeSpec::new(15.1, 0.016, 0.13),
 ];
 
+/// Rhodes tine + tonebar: a clamped-free steel tine coupled to a tuned tonebar. The
+/// fundamental rings longest with a slight doublet beat, while the tine's bell-like
+/// inharmonic partials (~4x, 6.3x, 9.9x...) speak on the attack and fade quickly. A fairly
+/// hard mallet lets those partials blossom at high velocity for the classic electric-piano
+/// bark.
+const RHODES_TINE_MODES: &[ModeSpec] = &[
+    ModeSpec::new(1.0, 1.0, 2.6),
+    ModeSpec::new(1.0018, 0.16, 2.2),
+    ModeSpec::new(2.0, 0.10, 1.35),
+    ModeSpec::new(3.98, 0.24, 0.50),
+    ModeSpec::new(6.27, 0.18, 0.30),
+    ModeSpec::new(9.85, 0.11, 0.16),
+    ModeSpec::new(14.3, 0.06, 0.09),
+    ModeSpec::new(19.6, 0.03, 0.055),
+];
+
 pub const PRESETS_0_15: [PresetMetadata; 16] = [
     // 0: Acoustic Grand Piano
     PresetMetadata {
@@ -213,22 +229,21 @@ pub const PRESETS_0_15: [PresetMetadata; 16] = [
         name_en: "Electric Piano 1",
         name_ja: "エレクトリックピアノ1 (ローズ)",
         family: GmFamily::Piano,
-        gain: 2.67,
+        gain: 2.10,
         default_reverb: 0.28,
-        default_chorus: 0.42,
+        // Physical-modeling preset (ModalPercussion): no default chorus (#9);
+        // chorus is available via explicit CC93.
+        default_chorus: 0.0,
         pitch_range: (28, 103),
-        patch: SynthEngineKind::Fm4Op(FmParams {
-            algorithm: FmAlgorithm::Dual2x2,
-            ops: [
-                FmOperator::new(1.0, 0.0, 0.90, 2.6, 0.08, 0.45),
-                FmOperator::new(1.0, 0.0, 0.42, 0.55, 0.08, 0.75),
-                FmOperator::new(1.0, 1.5, 0.36, 0.32, 0.0, 0.65),
-                FmOperator::new(7.0, 0.0, 0.32, 0.09, 0.0, 0.85),
-            ],
-            feedback: 0.10,
-            adsr: AdsrParams::new(0.002, 1.8, 0.25, 0.22),
-            vibrato_rate: 4.5,
-            vibrato_depth_cents: 4.0,
+        patch: SynthEngineKind::ModalPercussion(ModalParams {
+            modes: RHODES_TINE_MODES,
+            mallet_hardness: 0.68,
+            noise_amt: 0.06,
+            strike_position: 0.0,
+            tremolo_hz: 4.8,
+            tremolo_depth: 0.18,
+            release_time: 0.35,
+            re_strike_delay: 0.0,
         }),
     },
     // 5: Electric Piano 2 (DX7 FM)

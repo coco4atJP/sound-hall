@@ -33,6 +33,16 @@ General MIDI（GM1）準拠の**全128音色**、**47種類の標準ドラムキ
   - Standard MIDI File（`.mid`, Format 0 / 1）パーサー＆サンプル精度シーケンサー
   - 人間が読み書きできるマルチトラックテキストスコア（`.shs`）と7曲の内蔵デモ
 
+### GM 音色のエンジン内訳（物理モデル／意図的なシンセ音色）
+
+GM Bank 0 の全 128 音色は、物理モデリング系 71 音色（`HammeredString` 4・`PluckedString` 20・`BowedString` 8・`WindBore` 24・`ModalPercussion` 15）と、シンセ系 57 音色（`FormantSubtractive` 37・`Fm4Op` 12・`AdditiveOrgan` 8）で構成されます。
+
+- **物理モデル化した音色**: GM 61 Brass Section は LipReed の `WindBore` を 6 プレイヤーのセクション（デチューン・個別ビブラート・アタックの時間差・ステレオ配置・音量正規化）で合成。Jazz バンク #16 Big Band Brass Section も同じ 4 プレイヤーの `WindBore` セクションに変更しました。GM 4 Electric Piano 1（ローズ）は、長く鳴る基音と速く減衰する非調和なティン倍音を持つ `ModalPercussion` のティン＋トーンバー物理モデル（ベロシティ連動の硬いマレットと控えめなトレモロ付き）に変更しました。
+- **意図的にシンセのまま残す音色**:
+  - `FormantSubtractive`（37音色）: GM 52 Choir Aahs・53 Voice Oohs は声道フォルマントモデルとして維持（多人数合唱の物理モデルは対象外）。GM 54 Synth Voice・GM 62/63 Synth Brass 1/2 は名前どおりシンセとして維持。
+  - `Fm4Op`（12音色）: GM 5 Electric Piano 2 は DX7 系 FM として維持（FM が正しいモデル）。
+  - `AdditiveOrgan`（8音色）: GM 16〜23 のドローバー／リードオルガン系。
+
 ---
 
 ## ワークスペース構成

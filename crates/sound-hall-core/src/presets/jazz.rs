@@ -8,13 +8,12 @@
 //! clarinet, jazz flute, chromatic harmonica, and motor-on / dry jazz vibraphones.
 
 use crate::dsp::envelope::AdsrParams;
-use crate::dsp::filter::{FormantPreset, SvfMode};
+use crate::dsp::filter::FormantPreset;
 use crate::dsp::modal::ModeSpec;
-use crate::dsp::oscillator::Waveform;
 use crate::dsp::waveguide::{WindType, WindVoicing};
 use crate::synth::patch::{
     FmAlgorithm, FmOperator, FmParams, GmFamily, HammeredParams, ModalParams, OrganParams,
-    PluckedParams, PresetMetadata, SubParams, SynthEngineKind, WindParams,
+    PluckedParams, PresetMetadata, SynthEngineKind, WindParams,
 };
 
 /// Bank Select MSB (CC 0) value of the Jazz bank.
@@ -109,6 +108,8 @@ const fn wind(
         vibrato_rate,
         vibrato_depth_cents,
         drone_fifth: false,
+        section_voices: 1,
+        section_detune_cents: 0.0,
         voicing,
     })
 }
@@ -563,35 +564,31 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         "Big Band Brass Section",
         "ビッグバンド・ブラスセクション",
         GmFamily::Brass,
-        2.47,
+        4.88,
         0.30,
-        0.20,
+        0.0, // physical-modeling preset (WindBore section): no default chorus (#9)
         (36, 88),
-        SynthEngineKind::FormantSubtractive(SubParams {
-            osc1_wave: Waveform::Saw,
-            osc2_wave: Waveform::Pulse(0.40),
-            osc2_semitones: 0.0,
-            osc2_detune_cents: 6.0,
-            osc2_level: 0.58,
-            unison_voices: 4,
-            unison_detune_cents: 10.0,
-            stereo_spread: 0.70,
-            sub_level: 0.14,
-            noise_level: 0.035,
-            filter_mode: SvfMode::LowPass,
-            cutoff_hz: 1050.0,
-            resonance_q: 1.6,
-            filter_env_amt: 3400.0,
-            filter_env_decay: 0.26,
-            keytrack: 0.65,
+        SynthEngineKind::WindBore(WindParams {
+            wind_type: WindType::LipReed,
+            cylindrical_odd: false,
+            breath_noise: 0.07,
+            brightness: 0.84,
+            scoop_cents: -16.0,
+            scoop_time: 0.03,
             formant: None,
             formant_mix: 0.0,
-            pitch_env_semitones: -0.20,
-            pitch_env_decay: 0.032,
-            adsr: AdsrParams::new(0.018, 0.16, 0.82, 0.11),
-            lfo_rate: 5.2,
-            lfo_depth_cents: 5.0,
-            lfo_filter_amt: 45.0,
+            adsr: AdsrParams::new(0.020, 0.14, 0.84, 0.10),
+            vibrato_rate: 5.3,
+            vibrato_depth_cents: 6.0,
+            drone_fifth: false,
+            section_voices: 4,
+            section_detune_cents: 8.0,
+            voicing: WindVoicing::new(
+                1650.0,
+                1.0,
+                240.0,
+                [(1050.0, 1.6, 6.5), (2350.0, 2.4, 5.0), (0.0, 1.0, 0.0)],
+            ),
         }),
     ),
     // ---- Jazz Reeds & Winds ----

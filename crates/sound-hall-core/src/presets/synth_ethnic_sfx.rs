@@ -1081,6 +1081,8 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             vibrato_rate: 4.5,
             vibrato_depth_cents: 4.0,
             drone_fifth: true,
+            section_voices: 1,
+            section_detune_cents: 0.0,
             voicing: WindVoicing::new(
                 2600.0,
                 0.2,
@@ -1140,6 +1142,8 @@ pub const PRESETS_80_127: [PresetMetadata; 48] = [
             vibrato_rate: 5.8,
             vibrato_depth_cents: 16.0,
             drone_fifth: false,
+            section_voices: 1,
+            section_detune_cents: 0.0,
             voicing: WindVoicing::new(
                 2600.0,
                 0.4,

@@ -579,8 +579,11 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
 
     // Fraction of the two lowest diffuse bands replaced by the modal bank. The bass then
     // rings at the room's eigenfrequencies instead of being smooth noise.
+    let modes = build_modes(spec, &mics);
     let modal_share = |fc: f64| -> f64 {
-        if fc <= 63.0 {
+        if modes.is_empty() {
+            0.0 // No coupled resonance can replace the diffuse bass in this room.
+        } else if fc <= 63.0 {
             0.70
         } else if fc <= 125.0 {
             0.55
@@ -649,7 +652,6 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
     // Synthesize the damped low-frequency room modes (axial + tangential, up to 120 Hz).
     // The modes are band-limited to 120 Hz, so they are rendered at a decimated rate and
     // linearly interpolated back up: this keeps hundreds of modes cheap even in debug builds.
-    let modes = build_modes(spec, &mics);
     let total_removed: f64 = removed.iter().flatten().sum();
     if !modes.is_empty() && total_removed > 1e-20 {
         let decim = ((sr / 2000.0).floor() as usize).clamp(1, 32);
@@ -843,6 +845,39 @@ mod tests {
         let i5 = (0..e.len()).find(|&i| db(i) < -5.0).unwrap();
         let i25 = (0..e.len()).find(|&i| db(i) < -25.0).unwrap();
         3.0 * (i25 - i5) as f64 / sr
+    }
+
+    #[test]
+    fn small_room_without_modes_preserves_diffuse_bass() {
+        // Even the lowest axial frequency is above the modal bank's 120 Hz ceiling.
+        let mut spec = RoomSpec::concert_hall(0.5, 0.5);
+        spec.dims = [1.30, 1.20, 1.10];
+        spec.sources = [[0.37, 0.27, 0.42], [0.84, 0.31, 0.47]];
+        spec.mic_centre = [0.67, 0.88, 0.63];
+        spec.mic_spacing = 0.16;
+        spec.rt60 = vec![(63.0, 0.30), (16000.0, 0.30)];
+        assert!(build_modes(&spec, &[(spec.mic_centre, [0.0; 3]); 2]).is_empty());
+        let sr = 44_100.0;
+        let ir = room_ir(&spec, sr as f32);
+        let energy = |frequency| {
+            ir.ir
+                .iter()
+                .flatten()
+                .map(|channel| {
+                    let mut bp = Bq::bandpass(frequency, 3.0, sr);
+                    channel
+                        .iter()
+                        .take((0.15 * sr) as usize)
+                        .map(|&v| bp.process(v as f64).powi(2))
+                        .skip((0.08 * sr) as usize)
+                        .sum::<f64>()
+                })
+                .sum::<f64>()
+        };
+        // The deterministic IR is about 0.19 with full bass, versus 0.16 when
+        // the two low bands lose energy to a nonexistent modal bank.
+        let ratio = energy(85.0) / energy(250.0);
+        assert!(ratio > 0.175, "late diffuse bass ratio: {ratio}");
     }
 
     #[test]

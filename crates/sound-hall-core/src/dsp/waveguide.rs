@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{LN_2, PI, TAU};
 
 use super::envelope::HumanVibrato;
 use super::filter::{
@@ -93,12 +93,29 @@ pub struct PluckedStringModel {
     out_dc: DcBlocker,
     exc_lp: OnePoleLp,
     exc_hp: OnePoleLp,
-    exc_lp_pole: f32,
+    exc_pole_start: f32,
+    exc_pole_end: f32,
     exc_hp_pole: f32,
+    exc_mod: f32,
+    exc_mod_coeff: f32,
+    contact_total: usize,
+    contact_remaining: usize,
     body: BodyResonator,
     rng: Rng,
     exc_remaining: usize,
     exc_total: usize,
+    // Per-string individuality derived from the voice seed.
+    detune_ratio: f32,
+    damping_scale: f32,
+    // Lightly coupled detuned sympathetic resonance (beating / sustain wobble).
+    sym_re: f32,
+    sym_im: f32,
+    sym_rot_re: f32,
+    sym_rot_im: f32,
+    sym_drive: f32,
+    sym_coupling: f32,
+    sym_detune_ratio: f32,
+    sym_rt60_scale: f32,
     hardness: f32,
     pick_pos: f32,
     brightness: f32,
@@ -225,6 +242,39 @@ impl PluckedStringModel {
         let hardness = (brightness * (0.35 + 0.65 * velocity)).clamp(0.05, 1.0);
         let exc_fc = 600.0 + hardness * hardness.sqrt() * 11000.0;
 
+        // Everything below is deterministic for a given voice seed, while differing from
+        // string to string / note to note: tuning, damping, beating, contact time and the
+        // friction fluctuations during the attack.
+        let mut rng = Rng::new(seed);
+        let detune_cents = rng.next_f32_bipolar() * 2.8;
+        let detune_ratio = 2.0_f32.powf(detune_cents / 1200.0);
+        let damping_scale = 0.90 + 0.22 * rng.next_f32_unipolar();
+
+        let beat_hz = 0.35 + 1.35 * rng.next_f32_unipolar();
+        // Convert the fractional separation to a frequency ratio before taking the log.
+        let beat_cents = ((beat_hz / freq.max(16.0)).ln_1p() / LN_2 * 1200.0).clamp(1.5, 12.0);
+        let beat_ratio = 2.0_f32.powf(beat_cents / 1200.0);
+        let sym_detune_ratio = if rng.next_f32_unipolar() < 0.5 {
+            1.0 / beat_ratio
+        } else {
+            beat_ratio
+        };
+        let sym_coupling = 0.10 + 0.12 * rng.next_f32_unipolar();
+        let sym_rt60_scale = 1.05 + 0.45 * rng.next_f32_unipolar();
+
+        // Finger/pick contact length: soft fingers stay on the string longer than a hard
+        // pick; jittered per voice and stretched to at least the initial excitation period.
+        let contact_ms =
+            (2.0 + 6.0 * (1.0 - hardness) + 2.0 * rng.next_f32_bipolar()).clamp(1.0, 10.0);
+        let contact_samples = ((contact_ms * 0.001 * sr).round() as usize).max(32);
+        let contact_total = contact_samples.max(exc_total);
+        // Contact starts brighter and relaxes as the finger/nail/pick leaves the string.
+        let fc_start = exc_fc * (1.05 + 0.25 * rng.next_f32_unipolar());
+        let fc_end = exc_fc * (0.52 + 0.18 * rng.next_f32_unipolar());
+        let mod_hz = 160.0 + 360.0 * rng.next_f32_unipolar();
+        let exc_mod_coeff = 1.0 - (-TAU * mod_hz / sr).exp();
+        let exc_mod = rng.next_f32_bipolar() * 0.5;
+
         Self {
             delay: DelayLine::new(max_delay),
             pick_comb_buf: vec![0.0; pick_comb_len],
@@ -239,13 +289,27 @@ impl PluckedStringModel {
             out_dc: DcBlocker::with_cutoff(12.0, sr),
             exc_lp: OnePoleLp::new(),
             exc_hp: OnePoleLp::new(),
-            exc_lp_pole: OnePoleLp::coeff_from_cutoff(exc_fc, sr),
-            // Remove DC / sub-fundamental thump from the pluck (first-order HP at f0 / 2)
+            exc_pole_start: OnePoleLp::coeff_from_cutoff(fc_start, sr),
+            exc_pole_end: OnePoleLp::coeff_from_cutoff(fc_end, sr),
             exc_hp_pole: OnePoleLp::coeff_from_cutoff(freq * 0.5, sr),
+            exc_mod,
+            exc_mod_coeff,
+            contact_total,
+            contact_remaining: contact_total,
             body: BodyResonator::new(body_specs, body_dry, body_wet, sr),
-            rng: Rng::new(seed),
+            rng,
             exc_remaining: exc_total,
             exc_total,
+            detune_ratio,
+            damping_scale,
+            sym_re: 0.0,
+            sym_im: 0.0,
+            sym_rot_re: 1.0,
+            sym_rot_im: 0.0,
+            sym_drive: 0.0,
+            sym_coupling,
+            sym_detune_ratio,
+            sym_rt60_scale,
             hardness,
             pick_pos: pick_pos.clamp(0.04, 0.5),
             brightness,
@@ -316,12 +380,13 @@ impl PluckedStringModel {
         };
 
         // RT60 loss per period (bass rings longer, treble decays faster); the damper
-        // (note-off) shortens it to `release_damping`.
+        // (note-off) shortens it to `release_damping`. Per-string damping is seeded at
+        // construction so individual strings differ slightly in sustain.
         let pitch_scale = (261.63 / freq.max(40.0)).powf(0.32).clamp(0.45, 2.2);
         let target_rt60 = if self.released {
             self.rt60.min(self.release_damping)
         } else {
-            self.rt60 * pitch_scale
+            self.rt60 * pitch_scale * self.damping_scale
         };
 
         self.loop_b = b;
@@ -330,12 +395,27 @@ impl PluckedStringModel {
         self.loop_rho = 0.001_f32
             .powf(1.0 / (target_rt60.max(0.015) * freq))
             .clamp(0.65, 0.99985);
+
+        // Lightly coupled detuned secondary resonance (dual polarization / sympathetic
+        // string). Its drive is normalised by (1 - decay) so the steady-state coupling stays
+        // at `sym_coupling` regardless of pitch or RT60, and |rot| < 1 keeps it stable.
+        let sym_freq = (freq * self.sym_detune_ratio).clamp(16.0, 0.42 * sr);
+        let sym_rt60 = if self.released {
+            (self.rt60.min(self.release_damping) * 0.65).max(0.015)
+        } else {
+            (self.rt60 * self.damping_scale * self.sym_rt60_scale).max(0.02)
+        };
+        let sym_decay = (-(6.907755 / sym_rt60) / sr).exp();
+        let sym_w = TAU * sym_freq / sr;
+        self.sym_rot_re = sym_decay * sym_w.cos();
+        self.sym_rot_im = sym_decay * sym_w.sin();
+        self.sym_drive = self.sym_coupling * (1.0 - sym_decay);
     }
 
     #[inline]
     pub fn next_sample(&mut self, freq: f32, sr: f32) -> f32 {
         let sr = sr.max(8000.0);
-        let freq = freq.clamp(16.0, 0.42 * sr);
+        let freq = (freq.clamp(16.0, 0.42 * sr) * self.detune_ratio).clamp(16.0, 0.42 * sr);
         if (freq - self.cached_freq).abs() > 1e-3 || self.released != self.cached_released {
             self.update_loop(freq, sr);
         }
@@ -347,20 +427,23 @@ impl PluckedStringModel {
         //    hammer character),
         // by attack hardness, plus a pick-point-combed noise burst for grit. Everything is
         // hardness low-passed and DC-free; pick-position notches come out naturally.
+        // During and just after the initial period the contact evolves: the pickup/finger
+        // noise fluctuates, the effective pick point and hardness wobble slightly, the
+        // contact low-pass darkens as the finger/pick releases, and a decaying friction
+        // tail continues for the seeded contact time (a few ms).
         let mut exc = 0.0_f32;
-        if self.exc_remaining > 0 {
-            let beta = self.pick_pos;
-            let prog = 1.0 - (self.exc_remaining as f32 / self.exc_total as f32);
-            // Start at the triangle's rising zero crossing so the onset is click-free
-            let x = wrap_phase(prog + beta * 0.5);
-            let tri = if x < beta {
-                x / beta
+        if self.exc_remaining > 0 || self.contact_remaining > 0 {
+            let shape_active = self.exc_remaining > 0;
+            let contact_prog = if self.contact_total > 0 {
+                (1.0 - self.contact_remaining as f32 / self.contact_total as f32).clamp(0.0, 1.0)
             } else {
-                (1.0 - x) / (1.0 - beta)
+                1.0
             };
-            let pulse = if x < beta { 1.0 - beta } else { -beta };
-            let h = self.hardness;
-            let shape = (2.0 * tri - 1.0) * (1.0 - h) + pulse * 2.4 * h;
+            // Smoothed random friction fluctuation over the attack (seeded by the voice RNG).
+            let wobble = self.rng.next_f32_bipolar();
+            self.exc_mod += self.exc_mod_coeff * (wobble - self.exc_mod);
+            let friction = (0.86 + 0.22 * self.exc_mod).clamp(0.55, 1.2);
+            let beta = (self.pick_pos + 0.007 * self.exc_mod).clamp(0.04, 0.5);
 
             let noise = self.rng.next_f32_bipolar() * 0.55 + self.rng.next_pink() * 0.38;
             let mask = self.pick_comb_buf.len() - 1;
@@ -371,11 +454,39 @@ impl PluckedStringModel {
             let combed_noise = (noise - delayed_pick) * 0.5;
 
             let grit = 0.12 + 0.28 * self.brightness * self.velocity;
-            let raw = shape * (1.0 - grit) + combed_noise * grit;
-            let lp = self.exc_lp.process_pole(raw, self.exc_lp_pole);
+            let mut raw = 0.0_f32;
+            if shape_active {
+                let prog = 1.0 - (self.exc_remaining as f32 / self.exc_total as f32);
+                // Start at the triangle's rising zero crossing so the onset is click-free
+                let x = wrap_phase(prog + beta * 0.5);
+                let tri = if x < beta {
+                    x / beta
+                } else {
+                    (1.0 - x) / (1.0 - beta)
+                };
+                let pulse = if x < beta { 1.0 - beta } else { -beta };
+                let h = (self.hardness + 0.035 * self.exc_mod).clamp(0.05, 1.0);
+                let shape = (2.0 * tri - 1.0) * (1.0 - h) + pulse * 2.4 * h;
+                raw += shape * (1.0 - grit) + combed_noise * grit * friction;
+            } else {
+                // Friction tail after the initial one-period state has filled the loop.
+                let tail = (1.0 - contact_prog).max(0.0);
+                raw += combed_noise * grit * friction * tail * tail * 0.75;
+            }
+
+            let pole = (self.exc_pole_start
+                + (self.exc_pole_end - self.exc_pole_start) * contact_prog
+                + 0.025 * self.exc_mod)
+                .clamp(0.0, 0.9999);
+            let lp = self.exc_lp.process_pole(raw, pole);
             let shaped = lp - self.exc_hp.process_pole(lp, self.exc_hp_pole);
             exc = shaped * self.velocity * 0.55;
-            self.exc_remaining -= 1;
+            if self.exc_remaining > 0 {
+                self.exc_remaining -= 1;
+            }
+            if self.contact_remaining > 0 {
+                self.contact_remaining -= 1;
+            }
         }
 
         let delayed = self.delay.read_frac(self.loop_delay);
@@ -409,7 +520,17 @@ impl PluckedStringModel {
         let loop_val = soft_limit(filtered * self.loop_rho + exc);
         self.delay.write(loop_val);
 
-        self.out_dc.process(self.body.process(loop_val))
+        // Feed-forward sympathetic resonance: a lightly coupled, slightly detuned mode
+        // driven by the string. Mixing it back produces slow beating / sustain wobble and
+        // cannot destabilise the waveguide loop because nothing is fed back into it.
+        let re = self.sym_re;
+        let im = self.sym_im;
+        let drive = loop_val * self.sym_drive;
+        self.sym_re = flush_denormal(re * self.sym_rot_re - im * self.sym_rot_im + drive);
+        self.sym_im = flush_denormal(re * self.sym_rot_im + im * self.sym_rot_re);
+        let radiated = soft_limit(loop_val + self.sym_re);
+
+        self.out_dc.process(self.body.process(radiated))
     }
 }
 
@@ -1024,14 +1145,6 @@ impl WindBoreModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::TAU;
-
-    fn rms(samples: &[f32]) -> f32 {
-        if samples.is_empty() {
-            return 0.0;
-        }
-        (samples.iter().map(|&x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
-    }
 
     /// Harmonic centroid (in harmonic numbers), high-partial fraction (h >= 10) and
     /// positive/negative excursion asymmetry of one period of a flow waveform.
@@ -1312,6 +1425,34 @@ mod tests {
         );
     }
 
+    fn render_plucked(seed: u64, freq: f32, sr: f32, seconds: f32) -> Vec<f32> {
+        let mut s = PluckedStringModel::new(
+            freq,
+            sr,
+            0.9,
+            0.22,
+            0.78,
+            1.8,
+            0.08,
+            0.2,
+            0.0,
+            [(200.0, 3.0, 0.3), (450.0, 4.0, 0.2), (0.0, 1.0, 0.0)],
+            0.8,
+            0.25,
+            seed,
+        );
+        let n = (seconds * sr) as usize;
+        (0..n).map(|_| s.next_sample(freq, sr)).collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f64 = samples.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        (sum / samples.len() as f64).sqrt() as f32
+    }
+
     #[test]
     fn plucked_string_is_tuned_and_decays() {
         let sr = 44100.0;
@@ -1342,5 +1483,121 @@ mod tests {
             s.next_sample(440.0, sr);
         }
         assert!(s.next_sample(440.0, sr).abs() < 0.02);
+    }
+
+    #[test]
+    fn plucked_string_sympathetic_beat_survives_cents_bounds() {
+        let sr = 44100.0;
+        for (freq, upper_hz) in [(55.0_f32, 0.39_f32), (220.0, 1.55)] {
+            let mut min_beat = f32::INFINITY;
+            let mut max_beat = 0.0_f32;
+            for seed in 1..=128 {
+                let mut string = PluckedStringModel::new(
+                    freq,
+                    sr,
+                    0.8,
+                    0.18,
+                    0.7,
+                    2.0,
+                    0.1,
+                    0.25,
+                    0.0,
+                    [(180.0, 3.0, 0.3), (420.0, 3.8, 0.28), (1100.0, 2.4, 0.16)],
+                    0.75,
+                    0.3,
+                    seed,
+                );
+                string.next_sample(freq, sr);
+                let sym_hz = string.sym_rot_im.atan2(string.sym_rot_re) * sr / TAU;
+                let beat_hz = (sym_hz - string.cached_freq).abs();
+                assert!(
+                    (0.34..upper_hz).contains(&beat_hz),
+                    "{freq} Hz, seed {seed}: {beat_hz} Hz"
+                );
+                min_beat = min_beat.min(beat_hz);
+                max_beat = max_beat.max(beat_hz);
+            }
+            if freq == 220.0 {
+                assert!(
+                    max_beat - min_beat > 0.8,
+                    "seeds produced too little pitch variation"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plucked_string_seed_changes_attack_and_sustain() {
+        let sr = 44100.0;
+        let a = render_plucked(11, 220.0, sr, 1.0);
+        let b = render_plucked(7919, 220.0, sr, 1.0);
+        for (label, lo, hi) in [
+            ("attack", 0.0_f32, 0.15_f32),
+            ("sustain", 0.40_f32, 0.90_f32),
+        ] {
+            let (lo, hi) = ((lo * sr) as usize, (hi * sr) as usize);
+            let sa = rms(&a[lo..hi]);
+            let diff: Vec<f32> = a[lo..hi]
+                .iter()
+                .zip(&b[lo..hi])
+                .map(|(x, y)| x - y)
+                .collect();
+            let rel = rms(&diff) / sa.max(1e-6);
+            assert!(
+                rel > 0.02,
+                "{label} is too seed-invariant: relative difference {rel:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn plucked_string_same_seed_is_deterministic() {
+        let sr = 44100.0;
+        let a = render_plucked(424242, 196.0, sr, 0.6);
+        let b = render_plucked(424242, 196.0, sr, 0.6);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn plucked_string_stays_finite_and_bounded_over_long_render() {
+        let sr = 44100.0;
+        let cases = [
+            (1_u64, 55.0_f32, 1.0_f32, 0.0_f32, 0.99_f32, 3.0_f32),
+            (2, 440.0, 1.0, 0.0, 0.99, 2.5),
+            (3, 1760.0, 0.9, 0.4, 0.9, 4.0),
+            (4, 82.4, 0.5, 0.8, 0.5, 0.2),
+        ];
+        for (seed, freq, vel, buzz, brightness, rt60) in cases {
+            let mut s = PluckedStringModel::new(
+                freq,
+                sr,
+                vel,
+                0.18,
+                brightness,
+                rt60,
+                0.1,
+                0.25,
+                buzz,
+                [(180.0, 3.0, 0.3), (420.0, 3.8, 0.28), (1100.0, 2.4, 0.16)],
+                0.75,
+                0.3,
+                seed,
+            );
+            let mut peak = 0.0_f32;
+            let frames = (8.0 * sr) as usize;
+            for i in 0..frames {
+                if i == (4.0 * sr) as usize {
+                    s.release();
+                }
+                let y = s.next_sample(freq, sr);
+                assert!(y.is_finite(), "seed {seed} produced non-finite output");
+                peak = peak.max(y.abs());
+            }
+            assert!(peak > 0.001, "seed {seed} produced silence");
+            assert!(
+                peak <= 1.5,
+                "seed {seed} / {freq} Hz exceeded bound: peak={peak}"
+            );
+        }
     }
 }

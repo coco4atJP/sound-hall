@@ -850,11 +850,22 @@ fn limiter_stats_track_activity_survive_rendering_and_reset() {
 
 #[test]
 fn transparent_engages_limiter_less_than_limiter_only_on_dense_mix() {
-    // Dense 40-note chord loud enough to push LimiterOnly into steady limiting.
+    // Calibrate the same chord from an un-limited reference; patch voicing changes
+    // should not move this test's input outside the two modes' threshold window.
+    let probe_gain = 0.01;
+    let secs = 0.4;
+    let (probe_engine, probe_buf) =
+        render_dense_master(MasterDynamics::LimiterOnly, probe_gain, 0.0, secs);
+    assert_eq!(probe_engine.limiter_active_fraction(), 0.0);
+    let probe_peak = peak(&probe_buf);
+    assert!(probe_peak.is_finite() && probe_peak > 0.0);
+    // Effective input peak: 1.4 in LimiterOnly and about 0.78 in Transparent
+    // (headroom scaling 10^(-12/20) / 0.45), under the latter's 0.89 ceiling.
+    let master_gain = probe_gain * 1.4 / probe_peak;
     let (limiter_engine, limiter_buf) =
-        render_dense_master(MasterDynamics::LimiterOnly, 0.15, 0.0, 0.4);
+        render_dense_master(MasterDynamics::LimiterOnly, master_gain, 0.0, secs);
     let (transparent_engine, transparent_buf) =
-        render_dense_master(MasterDynamics::Transparent, 0.15, 0.0, 0.4);
+        render_dense_master(MasterDynamics::Transparent, master_gain, 0.0, secs);
 
     let limiter_active = limiter_engine.limiter_active_fraction();
     let transparent_active = transparent_engine.limiter_active_fraction();

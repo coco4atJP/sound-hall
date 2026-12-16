@@ -251,7 +251,8 @@ impl PluckedStringModel {
         let damping_scale = 0.90 + 0.22 * rng.next_f32_unipolar();
 
         let beat_hz = 0.35 + 1.35 * rng.next_f32_unipolar();
-        let beat_cents = ((beat_hz / freq.max(16.0)).ln() / LN_2 * 1200.0).clamp(1.5, 12.0);
+        // Convert the fractional separation to a frequency ratio before taking the log.
+        let beat_cents = ((beat_hz / freq.max(16.0)).ln_1p() / LN_2 * 1200.0).clamp(1.5, 12.0);
         let beat_ratio = 2.0_f32.powf(beat_cents / 1200.0);
         let sym_detune_ratio = if rng.next_f32_unipolar() < 0.5 {
             1.0 / beat_ratio
@@ -1076,6 +1077,47 @@ mod tests {
             s.next_sample(440.0, sr);
         }
         assert!(s.next_sample(440.0, sr).abs() < 0.02);
+    }
+
+    #[test]
+    fn plucked_string_sympathetic_beat_survives_cents_bounds() {
+        let sr = 44100.0;
+        for (freq, upper_hz) in [(55.0_f32, 0.39_f32), (220.0, 1.55)] {
+            let mut min_beat = f32::INFINITY;
+            let mut max_beat = 0.0_f32;
+            for seed in 1..=128 {
+                let mut string = PluckedStringModel::new(
+                    freq,
+                    sr,
+                    0.8,
+                    0.18,
+                    0.7,
+                    2.0,
+                    0.1,
+                    0.25,
+                    0.0,
+                    [(180.0, 3.0, 0.3), (420.0, 3.8, 0.28), (1100.0, 2.4, 0.16)],
+                    0.75,
+                    0.3,
+                    seed,
+                );
+                string.next_sample(freq, sr);
+                let sym_hz = string.sym_rot_im.atan2(string.sym_rot_re) * sr / TAU;
+                let beat_hz = (sym_hz - string.cached_freq).abs();
+                assert!(
+                    (0.34..upper_hz).contains(&beat_hz),
+                    "{freq} Hz, seed {seed}: {beat_hz} Hz"
+                );
+                min_beat = min_beat.min(beat_hz);
+                max_beat = max_beat.max(beat_hz);
+            }
+            if freq == 220.0 {
+                assert!(
+                    max_beat - min_beat > 0.8,
+                    "seeds produced too little pitch variation"
+                );
+            }
+        }
     }
 
     #[test]

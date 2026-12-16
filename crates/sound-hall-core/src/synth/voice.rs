@@ -836,20 +836,23 @@ impl Voice {
                 // Rhodes note past 2.5 s) must not terminate the voice.
                 // 75 ms below threshold outlasts any zero-crossing dip,
                 // even for the lowest modal pitches.
-                if *elapsed > 0.25 && (adsr.is_releasing() || *elapsed > 2.5) {
+                if adsr.is_finished() {
+                    // An ADSR that finished this sample is Idle, not Release.
+                    self.finished = true;
+                } else if *elapsed > 0.25
+                    && (adsr.is_releasing()
+                        || (*elapsed > 2.5 && *elapsed >= params.re_strike_delay))
+                {
                     if s.abs() < 6e-5 {
                         *quiet_time += dt;
                     } else {
                         *quiet_time = 0.0;
                     }
-                    if adsr.is_finished() || *quiet_time >= 0.075 {
+                    if *quiet_time >= 0.075 {
                         self.finished = true;
                     }
                 } else {
                     *quiet_time = 0.0;
-                    if adsr.is_finished() && adsr.is_releasing() {
-                        self.finished = true;
-                    }
                 }
                 (s, s)
             }

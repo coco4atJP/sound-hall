@@ -1374,3 +1374,61 @@ fn verify_synth_engine_presets_match_decided_scope() {
         }
     }
 }
+
+#[test]
+fn rhodes_held_c4_does_not_cut_off_at_a_zero_crossing() {
+    let samples = render_dry_note(4, 60, 100, 5.0);
+    let window = |start: f32, end: f32| {
+        rms(&samples[(start * 44100.0) as usize * 2..(end * 44100.0) as usize * 2])
+    };
+    let before = window(2.30, 2.45);
+    let after = window(2.60, 2.75);
+    assert!(
+        before > 1e-5 && after > before * 0.15,
+        "before={before} after={after}"
+    );
+}
+
+#[test]
+fn modal_voices_are_reclaimed_after_release_or_natural_decay() {
+    let mut engine = SoundHallEngine::new(44100.0);
+    engine.set_reverb_mix(0.0);
+    engine.set_chorus_mix(0.0);
+    engine.program_change(0, 4);
+    engine.note_on(0, 60, 100);
+    let mut sustain = vec![0.0; 44100];
+    engine.render_stereo(&mut sustain);
+    engine.note_off(0, 60);
+    let mut tail = vec![0.0; 44100 * 2];
+    engine.render_stereo(&mut tail);
+    assert!(rms(&tail[..4410]) > 1e-4);
+    assert_eq!(engine.active_voice_count(), 0);
+
+    engine.program_change(0, 9);
+    engine.note_on(0, 84, 100);
+    let mut decay = vec![0.0; 44100 * 2 * 5];
+    engine.render_stereo(&mut decay);
+    assert_eq!(engine.active_voice_count(), 0);
+}
+
+#[test]
+fn physical_brass_section_renders_a_held_six_note_chord() {
+    let mut engine = SoundHallEngine::new(44100.0);
+    engine.set_reverb_mix(0.0);
+    engine.set_chorus_mix(0.0);
+    engine.program_change(0, 61);
+    let notes = [48, 55, 60, 64, 67, 72];
+    for note in notes {
+        engine.note_on(0, note, 100);
+    }
+    let mut samples = vec![0.0; 44100 * 2];
+    engine.render_stereo(&mut samples);
+    assert!(samples.iter().all(|s| s.is_finite()));
+    assert!(rms(&samples[44100..]) > 0.002);
+    assert_eq!(engine.active_voice_count(), notes.len());
+    for note in notes {
+        engine.note_off(0, note);
+    }
+    engine.render_stereo(&mut samples);
+    assert_eq!(engine.active_voice_count(), 0);
+}

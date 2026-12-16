@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use sound_hall_core::{
     all_drums, all_presets, get_preset, list_demos, parse_demo, parse_score, parse_smf,
-    write_wav_i16, MidiSequencer, SoundHallEngine,
+    write_wav_i16, MasterDynamics, MidiSequencer, SoundHallEngine,
 };
 
 fn rms(samples: &[f32]) -> f32 {
@@ -569,6 +569,9 @@ fn representative_pitch(program: u8) -> u8 {
 
 #[test]
 fn verify_preset_loudness_is_balanced() {
+    // Sanity guardrail only: natural per-instrument level differences are intended (this
+    // test does not ask presets to be calibrated to a target loudness), so it just catches
+    // grossly broken/outlier presets far from the median.
     let levels: Vec<(u8, f32)> = (0..128u8)
         .map(|p| {
             let buf = render_dry_note(p, representative_pitch(p), 100, 0.6);
@@ -578,10 +581,29 @@ fn verify_preset_loudness_is_balanced() {
     let mut sorted: Vec<f32> = levels.iter().map(|&(_, l)| l).collect();
     sorted.sort_by(f32::total_cmp);
     let median = sorted[sorted.len() / 2];
+    let quietest = levels
+        .iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .copied()
+        .unwrap();
+    let loudest = levels
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .copied()
+        .unwrap();
+    eprintln!(
+        "preset loudness spread from median {median:.2} dBFS: {:+.2} dB (GM #{} {}) .. {:+.2} dB (GM #{} {})",
+        quietest.1 - median,
+        quietest.0,
+        get_preset(quietest.0).name_en,
+        loudest.1 - median,
+        loudest.0,
+        get_preset(loudest.0).name_en,
+    );
     for (p, l) in levels {
         assert!(
             (l - median).abs() < 8.0,
-            "GM #{p} {} is {:+.1} dB from the preset median (unbalanced)",
+            "GM #{p} {} is {:+.1} dB from the preset median (broken preset?)",
             get_preset(p).name_en,
             l - median
         );
@@ -663,6 +685,226 @@ fn verify_master_limiter_keeps_dense_mix_clean() {
     assert!(engine.limiter_gain() < 1.0, "limiter should be engaged");
     let mean_l = buf.iter().step_by(2).sum::<f32>() / (buf.len() / 2) as f32;
     assert!(mean_l.abs() < 0.01, "master output carries DC: {mean_l}");
+}
+
+/// Dense 8-channel, 40-note chord used for master-dynamics A/B tests. `warm_secs` is
+/// rendered and discarded first so the Gentle compressor's 10 ms attack has settled.
+fn render_dense_master(
+    mode: MasterDynamics,
+    master_gain: f32,
+    warm_secs: f32,
+    secs: f32,
+) -> (SoundHallEngine, Vec<f32>) {
+    let sr = 44100.0_f32;
+    let mut engine = SoundHallEngine::new(sr);
+    engine.set_master_dynamics(mode);
+    engine.set_master_gain(master_gain);
+    for ch in 0..8u8 {
+        engine.program_change(ch, [0u8, 48, 61, 81, 89, 19, 33, 56][ch as usize]);
+        for n in [48u8, 55, 60, 64, 67] {
+            engine.note_on(ch, n, 127);
+        }
+    }
+    if warm_secs > 0.0 {
+        let mut warm = vec![0.0_f32; (warm_secs * sr) as usize * 2];
+        engine.render_stereo(&mut warm);
+    }
+    let mut buf = vec![0.0_f32; (secs * sr) as usize * 2];
+    engine.render_stereo(&mut buf);
+    (engine, buf)
+}
+
+#[test]
+fn master_dynamics_defaults_preserve_legacy_and_modes_apply_values() {
+    let legacy_headroom_db = 20.0 * 0.45_f32.log10();
+    let legacy_ceiling_db = 20.0 * 0.944_f32.log10();
+
+    let mut engine = SoundHallEngine::new(44100.0);
+    assert_eq!(engine.master_dynamics(), MasterDynamics::LimiterOnly);
+    assert!((engine.bus_headroom_db() - legacy_headroom_db).abs() < 1e-4);
+    assert!((engine.limiter_ceiling_db() - legacy_ceiling_db).abs() < 1e-4);
+
+    // Default mode and an explicit LimiterOnly selection render identically.
+    let render = |mode: Option<MasterDynamics>| {
+        let mut engine = SoundHallEngine::new(44100.0);
+        if let Some(mode) = mode {
+            engine.set_master_dynamics(mode);
+        }
+        engine.set_reverb_mix(0.0);
+        engine.program_change(0, 0);
+        engine.note_on(0, 60, 100);
+        let mut buf = vec![0.0_f32; 2048 * 2];
+        engine.render_stereo(&mut buf);
+        buf
+    };
+    assert_eq!(render(None), render(Some(MasterDynamics::LimiterOnly)));
+
+    // Each mode applies its documented headroom and ceiling.
+    engine.set_master_dynamics(MasterDynamics::Transparent);
+    assert!((engine.bus_headroom_db() + 12.0).abs() < 1e-4);
+    assert!((engine.limiter_ceiling_db() + 1.0).abs() < 1e-4);
+
+    engine.set_master_dynamics(MasterDynamics::Gentle);
+    assert!((engine.bus_headroom_db() - legacy_headroom_db).abs() < 1e-4);
+    assert!((engine.limiter_ceiling_db() - legacy_ceiling_db).abs() < 1e-4);
+
+    engine.set_master_dynamics(MasterDynamics::LimiterOnly);
+    assert!((engine.bus_headroom_db() - legacy_headroom_db).abs() < 1e-4);
+    assert!((engine.limiter_ceiling_db() - legacy_ceiling_db).abs() < 1e-4);
+
+    // Manual setters override the mode's values but keep the mode itself; choosing a
+    // mode again restores its preset values.
+    engine.set_master_dynamics(MasterDynamics::Gentle);
+    engine.set_bus_headroom_db(-9.5);
+    engine.set_limiter_ceiling_db(-2.5);
+    assert_eq!(engine.master_dynamics(), MasterDynamics::Gentle);
+    assert!((engine.bus_headroom_db() + 9.5).abs() < 1e-4);
+    assert!((engine.limiter_ceiling_db() + 2.5).abs() < 1e-4);
+    engine.set_master_dynamics(MasterDynamics::Transparent);
+    assert!((engine.bus_headroom_db() + 12.0).abs() < 1e-4);
+    assert!((engine.limiter_ceiling_db() + 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn master_headroom_and_ceiling_setters_clamp_and_handle_nan() {
+    let mut engine = SoundHallEngine::new(44100.0);
+    let legacy_headroom_db = 20.0 * 0.45_f32.log10();
+    let legacy_ceiling_db = 20.0 * 0.944_f32.log10();
+
+    engine.set_bus_headroom_db(-100.0);
+    assert!((engine.bus_headroom_db() + 24.0).abs() < 1e-4);
+    engine.set_bus_headroom_db(12.0);
+    assert!(engine.bus_headroom_db().abs() < 1e-4);
+    engine.set_bus_headroom_db(f32::NAN);
+    assert!((engine.bus_headroom_db() - legacy_headroom_db).abs() < 1e-4);
+    engine.set_bus_headroom_db(f32::INFINITY);
+    assert!((engine.bus_headroom_db() - legacy_headroom_db).abs() < 1e-4);
+
+    engine.set_limiter_ceiling_db(-100.0);
+    assert!((engine.limiter_ceiling_db() + 12.0).abs() < 1e-4);
+    engine.set_limiter_ceiling_db(5.0);
+    assert!(engine.limiter_ceiling_db().abs() < 1e-4);
+    engine.set_limiter_ceiling_db(f32::NAN);
+    assert!((engine.limiter_ceiling_db() - legacy_ceiling_db).abs() < 1e-4);
+    engine.set_limiter_ceiling_db(f32::NEG_INFINITY);
+    assert!((engine.limiter_ceiling_db() - legacy_ceiling_db).abs() < 1e-4);
+
+    // Extreme allowed limits still render finite audio below the new ceiling.
+    engine.set_limiter_ceiling_db(-12.0);
+    engine.set_bus_headroom_db(0.0);
+    engine.program_change(0, 0);
+    engine.note_on(0, 60, 120);
+    let mut buf = vec![0.0_f32; 4096 * 2];
+    engine.render_stereo(&mut buf);
+    assert!(buf.iter().all(|s| s.is_finite()));
+    assert!(peak(&buf) <= 10.0_f32.powf(-12.0 / 20.0) + 1e-3);
+}
+
+#[test]
+fn limiter_stats_track_activity_survive_rendering_and_reset() {
+    let mut engine = SoundHallEngine::new(44100.0);
+    assert_eq!(engine.limiter_min_gain(), 1.0);
+    assert_eq!(engine.limiter_active_fraction(), 0.0);
+
+    // Silence before any limiting leaves the stats at their transparent values.
+    let mut silence = vec![0.0_f32; 512 * 2];
+    engine.render_stereo(&mut silence);
+    assert_eq!(engine.limiter_min_gain(), 1.0);
+    assert_eq!(engine.limiter_active_fraction(), 0.0);
+
+    let (mut engine, _loud) = render_dense_master(MasterDynamics::LimiterOnly, 2.5, 0.0, 0.25);
+    let min_gain = engine.limiter_min_gain();
+    let active = engine.limiter_active_fraction();
+    assert!(min_gain < 1.0, "limiter min gain={min_gain}");
+    assert!(active > 0.0, "limiter active fraction={active}");
+
+    // all_sound_off resets audio state but preserves metering history.
+    let before_min = engine.limiter_min_gain();
+    let before_active = engine.limiter_active_fraction();
+    engine.all_sound_off();
+    assert_eq!(engine.limiter_min_gain(), before_min);
+    assert_eq!(engine.limiter_active_fraction(), before_active);
+
+    // Normal rendering keeps accumulating stats rather than wiping them: silence after
+    // all_sound_off dilutes the active fraction while retaining the observed minimum.
+    let mut tail = vec![0.0_f32; (0.05 * 44100.0) as usize * 2];
+    engine.render_stereo(&mut tail);
+    assert!((engine.limiter_min_gain() - min_gain).abs() < 1e-7);
+    assert!(engine.limiter_active_fraction() > 0.0);
+    assert!(engine.limiter_active_fraction() < active);
+
+    // reset() (full engine reset) clears the stats.
+    engine.reset();
+    assert_eq!(engine.limiter_min_gain(), 1.0);
+    assert_eq!(engine.limiter_active_fraction(), 0.0);
+
+    // reset_limiter_stats clears metering without touching active voices.
+    let (mut engine, _loud) = render_dense_master(MasterDynamics::LimiterOnly, 2.5, 0.0, 0.2);
+    let voices = engine.active_voice_count();
+    assert!(engine.limiter_min_gain() < 1.0 && engine.limiter_active_fraction() > 0.0);
+    engine.reset_limiter_stats();
+    assert_eq!(engine.limiter_min_gain(), 1.0);
+    assert_eq!(engine.limiter_active_fraction(), 0.0);
+    assert_eq!(engine.active_voice_count(), voices);
+}
+
+#[test]
+fn transparent_engages_limiter_less_than_limiter_only_on_dense_mix() {
+    // Calibrate the same chord from an un-limited reference; patch voicing changes
+    // should not move this test's input outside the two modes' threshold window.
+    let probe_gain = 0.01;
+    let secs = 0.4;
+    let (probe_engine, probe_buf) =
+        render_dense_master(MasterDynamics::LimiterOnly, probe_gain, 0.0, secs);
+    assert_eq!(probe_engine.limiter_active_fraction(), 0.0);
+    let probe_peak = peak(&probe_buf);
+    assert!(probe_peak.is_finite() && probe_peak > 0.0);
+    // Effective input peak: 1.4 in LimiterOnly and about 0.78 in Transparent
+    // (headroom scaling 10^(-12/20) / 0.45), under the latter's 0.89 ceiling.
+    let master_gain = probe_gain * 1.4 / probe_peak;
+    let (limiter_engine, limiter_buf) =
+        render_dense_master(MasterDynamics::LimiterOnly, master_gain, 0.0, secs);
+    let (transparent_engine, transparent_buf) =
+        render_dense_master(MasterDynamics::Transparent, master_gain, 0.0, secs);
+
+    let limiter_active = limiter_engine.limiter_active_fraction();
+    let transparent_active = transparent_engine.limiter_active_fraction();
+    assert!(
+        limiter_active > 0.5,
+        "LimiterOnly should be limiting the dense mix: {limiter_active}"
+    );
+    assert!(
+        transparent_active < limiter_active * 0.5,
+        "Transparent should engage the limiter less: {transparent_active} vs {limiter_active}"
+    );
+    assert!(
+        transparent_engine.limiter_min_gain() > limiter_engine.limiter_min_gain(),
+        "Transparent should reduce less: {} vs {}",
+        transparent_engine.limiter_min_gain(),
+        limiter_engine.limiter_min_gain()
+    );
+    assert!(peak(&transparent_buf) <= 0.944);
+    assert!(peak(&transparent_buf) < peak(&limiter_buf));
+}
+
+#[test]
+fn gentle_reduces_crest_factor_vs_limiter_only_at_same_settings() {
+    // At this level LimiterOnly never engages the limiter (its peak is below 0.944), while
+    // the Gentle compressor still rides down the dense chord, lowering peak-to-RMS ratio.
+    let (limiter_engine, limiter_buf) =
+        render_dense_master(MasterDynamics::LimiterOnly, 0.12, 0.25, 0.4);
+    let (_gentle_engine, gentle_buf) = render_dense_master(MasterDynamics::Gentle, 0.12, 0.25, 0.4);
+
+    assert_eq!(limiter_engine.limiter_active_fraction(), 0.0);
+    assert_eq!(limiter_engine.limiter_min_gain(), 1.0);
+    let crest = |buf: &[f32]| peak(buf) / rms(buf).max(1e-12);
+    let limiter_crest = crest(&limiter_buf);
+    let gentle_crest = crest(&gentle_buf);
+    assert!(peak(&gentle_buf) < peak(&limiter_buf));
+    assert!(
+        gentle_crest < limiter_crest - 0.1,
+        "Gentle crest {gentle_crest:.3} dB should be below LimiterOnly {limiter_crest:.3} dB"
+    );
 }
 
 /// Windowed DFT magnitude² of `mono` at `f` Hz.

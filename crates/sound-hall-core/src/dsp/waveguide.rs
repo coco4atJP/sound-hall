@@ -1,11 +1,11 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{LN_2, PI, TAU};
 
 use super::envelope::HumanVibrato;
 use super::filter::{
     Allpass1, BodyResonator, DcBlocker, FormantBank, FormantPreset, InstrumentBody, OnePoleLp,
 };
 use super::math::{flush_denormal, soft_limit, wrap_phase, Rng};
-use super::oscillator::{PolyBlepOsc, Waveform};
+use super::oscillator::{poly_blep, PolyBlepOsc, Waveform};
 
 /// Fractional delay line using 4-point Catmull-Rom / Hermite cubic interpolation.
 #[derive(Clone, Debug)]
@@ -93,12 +93,29 @@ pub struct PluckedStringModel {
     out_dc: DcBlocker,
     exc_lp: OnePoleLp,
     exc_hp: OnePoleLp,
-    exc_lp_pole: f32,
+    exc_pole_start: f32,
+    exc_pole_end: f32,
     exc_hp_pole: f32,
+    exc_mod: f32,
+    exc_mod_coeff: f32,
+    contact_total: usize,
+    contact_remaining: usize,
     body: BodyResonator,
     rng: Rng,
     exc_remaining: usize,
     exc_total: usize,
+    // Per-string individuality derived from the voice seed.
+    detune_ratio: f32,
+    damping_scale: f32,
+    // Lightly coupled detuned sympathetic resonance (beating / sustain wobble).
+    sym_re: f32,
+    sym_im: f32,
+    sym_rot_re: f32,
+    sym_rot_im: f32,
+    sym_drive: f32,
+    sym_coupling: f32,
+    sym_detune_ratio: f32,
+    sym_rt60_scale: f32,
     hardness: f32,
     pick_pos: f32,
     brightness: f32,
@@ -225,6 +242,39 @@ impl PluckedStringModel {
         let hardness = (brightness * (0.35 + 0.65 * velocity)).clamp(0.05, 1.0);
         let exc_fc = 600.0 + hardness * hardness.sqrt() * 11000.0;
 
+        // Everything below is deterministic for a given voice seed, while differing from
+        // string to string / note to note: tuning, damping, beating, contact time and the
+        // friction fluctuations during the attack.
+        let mut rng = Rng::new(seed);
+        let detune_cents = rng.next_f32_bipolar() * 2.8;
+        let detune_ratio = 2.0_f32.powf(detune_cents / 1200.0);
+        let damping_scale = 0.90 + 0.22 * rng.next_f32_unipolar();
+
+        let beat_hz = 0.35 + 1.35 * rng.next_f32_unipolar();
+        // Convert the fractional separation to a frequency ratio before taking the log.
+        let beat_cents = ((beat_hz / freq.max(16.0)).ln_1p() / LN_2 * 1200.0).clamp(1.5, 12.0);
+        let beat_ratio = 2.0_f32.powf(beat_cents / 1200.0);
+        let sym_detune_ratio = if rng.next_f32_unipolar() < 0.5 {
+            1.0 / beat_ratio
+        } else {
+            beat_ratio
+        };
+        let sym_coupling = 0.10 + 0.12 * rng.next_f32_unipolar();
+        let sym_rt60_scale = 1.05 + 0.45 * rng.next_f32_unipolar();
+
+        // Finger/pick contact length: soft fingers stay on the string longer than a hard
+        // pick; jittered per voice and stretched to at least the initial excitation period.
+        let contact_ms =
+            (2.0 + 6.0 * (1.0 - hardness) + 2.0 * rng.next_f32_bipolar()).clamp(1.0, 10.0);
+        let contact_samples = ((contact_ms * 0.001 * sr).round() as usize).max(32);
+        let contact_total = contact_samples.max(exc_total);
+        // Contact starts brighter and relaxes as the finger/nail/pick leaves the string.
+        let fc_start = exc_fc * (1.05 + 0.25 * rng.next_f32_unipolar());
+        let fc_end = exc_fc * (0.52 + 0.18 * rng.next_f32_unipolar());
+        let mod_hz = 160.0 + 360.0 * rng.next_f32_unipolar();
+        let exc_mod_coeff = 1.0 - (-TAU * mod_hz / sr).exp();
+        let exc_mod = rng.next_f32_bipolar() * 0.5;
+
         Self {
             delay: DelayLine::new(max_delay),
             pick_comb_buf: vec![0.0; pick_comb_len],
@@ -239,13 +289,27 @@ impl PluckedStringModel {
             out_dc: DcBlocker::with_cutoff(12.0, sr),
             exc_lp: OnePoleLp::new(),
             exc_hp: OnePoleLp::new(),
-            exc_lp_pole: OnePoleLp::coeff_from_cutoff(exc_fc, sr),
-            // Remove DC / sub-fundamental thump from the pluck (first-order HP at f0 / 2)
+            exc_pole_start: OnePoleLp::coeff_from_cutoff(fc_start, sr),
+            exc_pole_end: OnePoleLp::coeff_from_cutoff(fc_end, sr),
             exc_hp_pole: OnePoleLp::coeff_from_cutoff(freq * 0.5, sr),
+            exc_mod,
+            exc_mod_coeff,
+            contact_total,
+            contact_remaining: contact_total,
             body: BodyResonator::new(body_specs, body_dry, body_wet, sr),
-            rng: Rng::new(seed),
+            rng,
             exc_remaining: exc_total,
             exc_total,
+            detune_ratio,
+            damping_scale,
+            sym_re: 0.0,
+            sym_im: 0.0,
+            sym_rot_re: 1.0,
+            sym_rot_im: 0.0,
+            sym_drive: 0.0,
+            sym_coupling,
+            sym_detune_ratio,
+            sym_rt60_scale,
             hardness,
             pick_pos: pick_pos.clamp(0.04, 0.5),
             brightness,
@@ -316,12 +380,13 @@ impl PluckedStringModel {
         };
 
         // RT60 loss per period (bass rings longer, treble decays faster); the damper
-        // (note-off) shortens it to `release_damping`.
+        // (note-off) shortens it to `release_damping`. Per-string damping is seeded at
+        // construction so individual strings differ slightly in sustain.
         let pitch_scale = (261.63 / freq.max(40.0)).powf(0.32).clamp(0.45, 2.2);
         let target_rt60 = if self.released {
             self.rt60.min(self.release_damping)
         } else {
-            self.rt60 * pitch_scale
+            self.rt60 * pitch_scale * self.damping_scale
         };
 
         self.loop_b = b;
@@ -330,12 +395,27 @@ impl PluckedStringModel {
         self.loop_rho = 0.001_f32
             .powf(1.0 / (target_rt60.max(0.015) * freq))
             .clamp(0.65, 0.99985);
+
+        // Lightly coupled detuned secondary resonance (dual polarization / sympathetic
+        // string). Its drive is normalised by (1 - decay) so the steady-state coupling stays
+        // at `sym_coupling` regardless of pitch or RT60, and |rot| < 1 keeps it stable.
+        let sym_freq = (freq * self.sym_detune_ratio).clamp(16.0, 0.42 * sr);
+        let sym_rt60 = if self.released {
+            (self.rt60.min(self.release_damping) * 0.65).max(0.015)
+        } else {
+            (self.rt60 * self.damping_scale * self.sym_rt60_scale).max(0.02)
+        };
+        let sym_decay = (-(6.907755 / sym_rt60) / sr).exp();
+        let sym_w = TAU * sym_freq / sr;
+        self.sym_rot_re = sym_decay * sym_w.cos();
+        self.sym_rot_im = sym_decay * sym_w.sin();
+        self.sym_drive = self.sym_coupling * (1.0 - sym_decay);
     }
 
     #[inline]
     pub fn next_sample(&mut self, freq: f32, sr: f32) -> f32 {
         let sr = sr.max(8000.0);
-        let freq = freq.clamp(16.0, 0.42 * sr);
+        let freq = (freq.clamp(16.0, 0.42 * sr) * self.detune_ratio).clamp(16.0, 0.42 * sr);
         if (freq - self.cached_freq).abs() > 1e-3 || self.released != self.cached_released {
             self.update_loop(freq, sr);
         }
@@ -347,20 +427,23 @@ impl PluckedStringModel {
         //    hammer character),
         // by attack hardness, plus a pick-point-combed noise burst for grit. Everything is
         // hardness low-passed and DC-free; pick-position notches come out naturally.
+        // During and just after the initial period the contact evolves: the pickup/finger
+        // noise fluctuates, the effective pick point and hardness wobble slightly, the
+        // contact low-pass darkens as the finger/pick releases, and a decaying friction
+        // tail continues for the seeded contact time (a few ms).
         let mut exc = 0.0_f32;
-        if self.exc_remaining > 0 {
-            let beta = self.pick_pos;
-            let prog = 1.0 - (self.exc_remaining as f32 / self.exc_total as f32);
-            // Start at the triangle's rising zero crossing so the onset is click-free
-            let x = wrap_phase(prog + beta * 0.5);
-            let tri = if x < beta {
-                x / beta
+        if self.exc_remaining > 0 || self.contact_remaining > 0 {
+            let shape_active = self.exc_remaining > 0;
+            let contact_prog = if self.contact_total > 0 {
+                (1.0 - self.contact_remaining as f32 / self.contact_total as f32).clamp(0.0, 1.0)
             } else {
-                (1.0 - x) / (1.0 - beta)
+                1.0
             };
-            let pulse = if x < beta { 1.0 - beta } else { -beta };
-            let h = self.hardness;
-            let shape = (2.0 * tri - 1.0) * (1.0 - h) + pulse * 2.4 * h;
+            // Smoothed random friction fluctuation over the attack (seeded by the voice RNG).
+            let wobble = self.rng.next_f32_bipolar();
+            self.exc_mod += self.exc_mod_coeff * (wobble - self.exc_mod);
+            let friction = (0.86 + 0.22 * self.exc_mod).clamp(0.55, 1.2);
+            let beta = (self.pick_pos + 0.007 * self.exc_mod).clamp(0.04, 0.5);
 
             let noise = self.rng.next_f32_bipolar() * 0.55 + self.rng.next_pink() * 0.38;
             let mask = self.pick_comb_buf.len() - 1;
@@ -371,11 +454,39 @@ impl PluckedStringModel {
             let combed_noise = (noise - delayed_pick) * 0.5;
 
             let grit = 0.12 + 0.28 * self.brightness * self.velocity;
-            let raw = shape * (1.0 - grit) + combed_noise * grit;
-            let lp = self.exc_lp.process_pole(raw, self.exc_lp_pole);
+            let mut raw = 0.0_f32;
+            if shape_active {
+                let prog = 1.0 - (self.exc_remaining as f32 / self.exc_total as f32);
+                // Start at the triangle's rising zero crossing so the onset is click-free
+                let x = wrap_phase(prog + beta * 0.5);
+                let tri = if x < beta {
+                    x / beta
+                } else {
+                    (1.0 - x) / (1.0 - beta)
+                };
+                let pulse = if x < beta { 1.0 - beta } else { -beta };
+                let h = (self.hardness + 0.035 * self.exc_mod).clamp(0.05, 1.0);
+                let shape = (2.0 * tri - 1.0) * (1.0 - h) + pulse * 2.4 * h;
+                raw += shape * (1.0 - grit) + combed_noise * grit * friction;
+            } else {
+                // Friction tail after the initial one-period state has filled the loop.
+                let tail = (1.0 - contact_prog).max(0.0);
+                raw += combed_noise * grit * friction * tail * tail * 0.75;
+            }
+
+            let pole = (self.exc_pole_start
+                + (self.exc_pole_end - self.exc_pole_start) * contact_prog
+                + 0.025 * self.exc_mod)
+                .clamp(0.0, 0.9999);
+            let lp = self.exc_lp.process_pole(raw, pole);
             let shaped = lp - self.exc_hp.process_pole(lp, self.exc_hp_pole);
             exc = shaped * self.velocity * 0.55;
-            self.exc_remaining -= 1;
+            if self.exc_remaining > 0 {
+                self.exc_remaining -= 1;
+            }
+            if self.contact_remaining > 0 {
+                self.contact_remaining -= 1;
+            }
         }
 
         let delayed = self.delay.read_frac(self.loop_delay);
@@ -409,7 +520,17 @@ impl PluckedStringModel {
         let loop_val = soft_limit(filtered * self.loop_rho + exc);
         self.delay.write(loop_val);
 
-        self.out_dc.process(self.body.process(loop_val))
+        // Feed-forward sympathetic resonance: a lightly coupled, slightly detuned mode
+        // driven by the string. Mixing it back produces slow beating / sustain wobble and
+        // cannot destabilise the waveguide loop because nothing is fed back into it.
+        let re = self.sym_re;
+        let im = self.sym_im;
+        let drive = loop_val * self.sym_drive;
+        self.sym_re = flush_denormal(re * self.sym_rot_re - im * self.sym_rot_im + drive);
+        self.sym_im = flush_denormal(re * self.sym_rot_im + im * self.sym_rot_re);
+        let radiated = soft_limit(loop_val + self.sym_re);
+
+        self.out_dc.process(self.body.process(radiated))
     }
 }
 
@@ -674,7 +795,8 @@ pub struct WindVoicing {
     pub dynamic_tilt: f32,
     /// Radiation high-pass (Hz): bells and tone holes radiate low fundamentals weakly.
     pub radiation_hp_hz: f32,
-    /// Fixed formant resonances `(Hz, Q, gain dB)`; zero-gain entries are ignored.
+    /// Base formant resonances `(Hz, Q, gain dB)`; zero-gain entries are ignored. The wind
+    /// model shifts their centers and Q with breath pressure and register.
     pub formants: [(f32, f32, f32); 3],
 }
 
@@ -694,15 +816,109 @@ impl WindVoicing {
     }
 }
 
+/// Evaluates an asymmetric reed/lip flow pulse at `phase` (0..1), band-limited at the
+/// abrupt closure edge with a PolyBLEP correction.
+///
+/// `width` is the open fraction of the cycle, `skew` > 1 opens slowly and snaps shut (a
+/// reed/lip closure), and `rounding` > 1 rounds the rise. The pulse opens smoothly from 0
+/// and jumps back to 0 at closure, so its harmonics roll off as 1/n like a real flow pulse.
+#[inline]
+fn flow_pulse_shape(phase: f32, dt: f32, width: f32, skew: f32, rounding: f32) -> f32 {
+    let w = width.clamp(0.08, 0.65);
+    let valve = if phase < w {
+        let x = phase / w;
+        let rise = (0.5 * PI * x.powf(skew)).sin().max(0.0);
+        rise.powf(rounding)
+    } else {
+        0.0
+    };
+    // The flow snaps from 1 to 0 at phase == w; PolyBLEP on a unit step removes the
+    // discontinuity's aliasing.
+    valve - 0.5 * poly_blep(wrap_phase(phase - w), dt)
+}
+
+/// Nonlinear pressure-flow waveform of the generator at `phase` for normalized breath
+/// pressure `pressure` (0..1 = pp..ff).
+///
+/// Reeds and brass lips are pressure-controlled valves: flow rises as the aperture opens
+/// and snaps shut at closure, and stronger pressure narrows the open window and drives the
+/// valve further into saturation. One asymmetric pulse per cycle carries both even and odd
+/// harmonics; the edge-tone flute jet uses a wider, softer pulse whose two tilt low-passes
+/// keep it nearly sinusoidal until hard blowing opens it up. The result is not zero-mean;
+/// [`WindBoreModel::next_sample`] removes the DC before the bore loop.
+#[inline]
+fn flow_waveform(
+    wind_type: WindType,
+    cylindrical_odd: bool,
+    phase: f32,
+    dt: f32,
+    pressure: f32,
+) -> f32 {
+    let p = pressure.clamp(0.0, 1.0);
+    match wind_type {
+        WindType::FluteJet => {
+            // Edge-tone jet: a wide, soft flow pulse that the two tilt low-passes turn
+            // nearly sinusoidal; harder blowing narrows it into more harmonic edge tone.
+            let width = 0.44 - 0.18 * p;
+            let skew = 1.15 + 0.35 * p;
+            let drive = 0.65 + 1.20 * p;
+            (drive * flow_pulse_shape(phase, dt, width, skew, 1.20)).tanh()
+        }
+        WindType::SingleReed if cylindrical_odd => {
+            // Cylindrical clarinet bore: keep the excitation half-wave antisymmetric so
+            // even partials below the tone-hole lattice cutoff stay suppressed.
+            let mut sq = if phase < 0.5 { 1.0 } else { -1.0 };
+            sq += poly_blep(phase, dt);
+            sq -= poly_blep(wrap_phase(phase + 0.5), dt);
+            sq * (0.85 + 0.25 * p)
+        }
+        WindType::SingleReed => {
+            // Conical single reed (saxophone): rounded opening, steep closure, wide pulse.
+            let width = 0.32 - 0.15 * p;
+            let skew = 1.55 + 0.65 * p;
+            let drive = 0.75 + 1.50 * p;
+            (drive * flow_pulse_shape(phase, dt, width, skew, 1.15)).tanh()
+        }
+        WindType::DoubleReed => {
+            // Oboe/bassoon double reed: narrow, highly asymmetric pinched flow pulse.
+            let width = 0.24 - 0.09 * p;
+            let skew = 2.00 + 0.80 * p;
+            let drive = 0.85 + 1.70 * p;
+            (drive * flow_pulse_shape(phase, dt, width, skew, 1.05)).tanh()
+        }
+        WindType::LipReed => {
+            // Brass lip buzz: broad lip opening that snaps closed, pressure saturates the
+            // flow (the brass "blare" grows from this nonlinearity, not only the filter).
+            let width = 0.34 - 0.18 * p;
+            let skew = 1.35 + 0.75 * p;
+            let drive = 0.75 + 1.65 * p;
+            (drive * flow_pulse_shape(phase, dt, width, skew, 1.15)).tanh()
+        }
+    }
+}
+
+/// Dynamic formant tracking: higher breath pressure/register tenses the reed/lip and raises
+/// the effective formant centers while lowering their Q; soft low-register playing relaxes
+/// them downward and sharpens the resonance.
+#[inline]
+fn formant_motion(pressure: f32, register_oct: f32) -> (f32, f32) {
+    let p = pressure.clamp(0.0, 1.0);
+    let r = register_oct.clamp(-2.5, 2.5);
+    let center_scale = (1.0 + 0.14 * (p - 0.5) + 0.025 * r).clamp(0.80, 1.25);
+    let q_scale = (1.0 + 0.30 * (0.5 - p) - 0.05 * r).clamp(0.60, 1.50);
+    (center_scale, q_scale)
+}
+
 /// Wind instrument model covering flutes, reeds and brass.
 ///
-/// A band-limited excitation matching the generator physics — lip-reed and conical-reed
-/// flow pulses (all harmonics), cylindrical clarinet bore (odd harmonics), pinched double reed
-/// (narrow pulse), flute jet (soft, few harmonics) — has a spectral roll-off that opens up
-/// with breath pressure (the brass "blare", reed edge). It excites a light resonant bore loop
-/// (attack build-up, odd-mode reinforcement for the clarinet), then the instrument's
-/// radiation filter and formants. Breath turbulence, attack chiff/lip buzz and pitch scoops
-/// complete the articulation.
+/// A nonlinear pressure-flow excitation matching the generator physics — asymmetric lip-reed
+/// and conical-reed flow pulses, cylindrical clarinet bore (odd harmonics), pinched double
+/// reed (narrow pulse), flute jet (soft, few harmonics) — opens up in level and harmonic
+/// extension with breath pressure (the brass "blare", reed edge). It excites a light
+/// resonant bore loop (attack build-up, odd-mode reinforcement for the clarinet), then the
+/// instrument's radiation filter and formants, whose centers/Q track pressure and register.
+/// Breath turbulence is pressure-modulated throughout the note (not only at attack), and
+/// attack chiff/lip buzz and pitch scoops complete the articulation.
 #[derive(Clone, Debug)]
 pub struct WindBoreModel {
     wind_type: WindType,
@@ -712,11 +928,12 @@ pub struct WindBoreModel {
     tilt_lp2: OnePoleLp,
     even_lp: OnePoleLp,
     breath_lp: OnePoleLp,
+    breath_mod_lp: OnePoleLp,
+    flow_dc: DcBlocker,
     dc_blocker: DcBlocker,
     formants: Option<FormantBank>,
     voicing_body: InstrumentBody,
-    osc: PolyBlepOsc,
-    even_osc: PolyBlepOsc,
+    phase: f32,
     even_hp: OnePoleLp,
     rng: Rng,
     elapsed: f32,
@@ -759,11 +976,12 @@ impl WindBoreModel {
             tilt_lp2: OnePoleLp::new(),
             even_lp: OnePoleLp::new(),
             breath_lp: OnePoleLp::new(),
+            breath_mod_lp: OnePoleLp::new(),
+            flow_dc: DcBlocker::with_cutoff(12.0, sr),
             dc_blocker: DcBlocker::with_cutoff(15.0, sr),
             formants,
             voicing_body: InstrumentBody::new(voicing.radiation_hp_hz, 0.0, &voicing.formants, sr),
-            osc: PolyBlepOsc::new(seed ^ 0x0B0E),
-            even_osc: PolyBlepOsc::new(seed ^ 0x0E0E),
+            phase: 0.0,
             even_hp: OnePoleLp::new(),
             rng: Rng::new(seed),
             elapsed: 0.0,
@@ -797,52 +1015,69 @@ impl WindBoreModel {
         // Breath pressure / lip tension: higher dynamics open up the spectrum. Within a note
         // this follows the envelope, so attacks bloom from dark to bright like real winds.
         let dynamics = breath_env * (0.35 + 0.65 * velocity);
+        let pressure = dynamics.clamp(0.0, 1.0);
         let kd = (dynamics / 0.65).max(0.0).powf(1.8);
         let tilt_scale = (1.0 - self.dynamic_tilt + self.dynamic_tilt * kd).clamp(0.15, 2.2);
         let tilt_hz = (self.tilt_hz * tilt_scale).clamp(80.0, 0.45 * sr);
         let tilt_pole = OnePoleLp::coeff_from_cutoff(tilt_hz, sr);
 
-        // Band-limited excitation by generator type
+        // Slow random breath-pressure flutter: keeps turbulence and the nonlinear flow
+        // pulse breathing over the whole note instead of freezing after the attack.
+        let flutter = (self
+            .breath_mod_lp
+            .process_cutoff(self.rng.next_f32_bipolar(), 14.0, sr)
+            * 9.0)
+            .clamp(-0.7, 0.7);
+        let flow_pressure = (pressure * (1.0 + 0.12 * flutter)).clamp(0.0, 1.0);
+
+        // Nonlinear pressure-flow excitation by generator type (one cycle per phase wrap).
+        let phase = self.phase;
         let osc_dt = PolyBlepOsc::dt(freq, sr);
+        self.phase = wrap_phase(phase + osc_dt);
+        let flow_raw = flow_waveform(
+            self.wind_type,
+            self.cylindrical_odd,
+            phase,
+            osc_dt,
+            flow_pressure,
+        );
+        // Remove the pulse's DC before the bore loop (asymmetric pulses are unipolar).
+        let flow = self.flow_dc.process(flow_raw);
+
         let mut even_part = 0.0_f32;
-        let raw = match self.wind_type {
-            WindType::LipReed => -self.osc.next_sample(Waveform::Saw, osc_dt),
-            WindType::SingleReed if self.cylindrical_odd => {
-                // Cylindrical bore: odd partials dominate below the tone-hole lattice cutoff
-                // (~1.5 kHz); above it the even partials return.
-                let odd = self.osc.next_sample(Waveform::Square, osc_dt);
-                let saw = -self.even_osc.next_sample(Waveform::Saw, osc_dt);
-                let low = self.even_hp.process_cutoff(saw, 1500.0, sr);
-                // Even partials bypass the odd-mode bore so they survive above the cutoff
-                even_part = (saw - low) * 0.55 + saw * 0.05;
-                odd
-            }
-            WindType::SingleReed => -self.osc.next_sample(Waveform::Saw, osc_dt),
-            // Pinched double reed: rich flow pulses; the nasal colour comes from formants
-            WindType::DoubleReed => -self.osc.next_sample(Waveform::Saw, osc_dt),
-            WindType::FluteJet => -self.osc.next_sample(Waveform::Saw, osc_dt),
-        };
-        let mut src = self.tilt_lp1.process_pole(raw, tilt_pole);
+        if self.wind_type == WindType::SingleReed && self.cylindrical_odd {
+            // Cylindrical bore: odd partials dominate below the tone-hole lattice cutoff
+            // (~1.5 kHz); above it the even partials return from this high-passed saw.
+            let saw = 1.0 - 2.0 * phase + poly_blep(phase, osc_dt);
+            let low = self.even_hp.process_cutoff(saw, 1500.0, sr);
+            even_part = (saw - low) * 0.55 + saw * 0.05;
+        }
+        let mut src = self.tilt_lp1.process_pole(flow, tilt_pole);
         if self.wind_type == WindType::FluteJet {
             // Edge-tone jets are nearly sinusoidal: steeper roll-off
             src = self.tilt_lp2.process_pole(src, tilt_pole);
         }
 
         let breath_raw = self.rng.next_f32_bipolar();
-        let breath_filt =
-            self.breath_lp
-                .process_cutoff(breath_raw, 2200.0 + self.brightness * 3500.0, sr);
+        let turb_cutoff =
+            (1500.0 + self.brightness * 2600.0 + pressure * 2000.0).clamp(400.0, 0.42 * sr);
+        let breath_filt = self.breath_lp.process_cutoff(breath_raw, turb_cutoff, sr);
         let drive_amp = breath_env * (0.35 + 0.65 * velocity);
 
-        // Attack articulation: flute chiff (turbulence before the jet locks) and lip buzz
+        // Pressure-driven breath turbulence over the whole note: a sustained bed plus an
+        // attack chiff (turbulence before the flute jet locks / reed speaks), both scaled by
+        // breath pressure and slight pressure flutter.
         let onset = (1.0 - self.elapsed / 0.04).max(0.0);
-        let breath_level = match self.wind_type {
-            WindType::FluteJet => 0.55 + 1.2 * onset,
-            WindType::LipReed => 0.25 + 0.8 * onset,
-            _ => 0.3 + 0.5 * onset,
+        let (turb_base, turb_attack) = match self.wind_type {
+            WindType::FluteJet => (0.85, 1.15),
+            WindType::LipReed => (0.40, 0.85),
+            WindType::SingleReed => (0.42, 0.55),
+            WindType::DoubleReed => (0.38, 0.50),
         };
-        let breath = breath_filt * self.breath_noise * breath_level;
-        let excitation = (src + breath) * drive_amp;
+        let turb_gain =
+            (turb_base + turb_attack * onset) * (0.30 + 0.95 * pressure) * (1.0 + 0.45 * flutter);
+        let turbulence = breath_filt * self.breath_noise * turb_gain.max(0.0);
+        let excitation = (src + turbulence) * drive_amp;
 
         // Light resonant bore: reinforces the bore modes and gives a natural build-up.
         // Cylindrical bores reflect with inversion over half a period (odd modes only).
@@ -882,21 +1117,341 @@ impl WindBoreModel {
         } else {
             0.0
         };
+        let register_oct = (freq / 440.0).log2();
+        let (formant_center, formant_q) = formant_motion(pressure, register_oct);
         let clean = self.dc_blocker.process(out + lip_buzz + even);
-        let voiced = self.voicing_body.process(clean);
+        let voiced = self
+            .voicing_body
+            .process_morph(clean, formant_center, formant_q);
         let y = if let Some(ref mut fmt) = self.formants {
-            let f_out = fmt.process(voiced);
+            let f_out = fmt.process_morph(voiced, formant_center, formant_q);
             voiced * (1.0 - self.formant_mix) + f_out * self.formant_mix * 1.4
         } else {
             voiced
         };
-        y * Self::OUTPUT_TRIM
+        // Flow pulses have a high crest factor; restore RMS level after the bore soft-limiter
+        // so the nonlinear pressure-flow shape is not flattened by it at normal dynamics.
+        let makeup = match self.wind_type {
+            WindType::FluteJet => 1.80,
+            WindType::SingleReed if self.cylindrical_odd => 1.0,
+            WindType::SingleReed => 2.05,
+            WindType::DoubleReed => 2.30,
+            WindType::LipReed => 1.80,
+        };
+        y * Self::OUTPUT_TRIM * makeup
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Harmonic centroid (in harmonic numbers), high-partial fraction (h >= 10) and
+    /// positive/negative excursion asymmetry of one period of a flow waveform.
+    fn flow_metrics(wind_type: WindType, pressure: f32) -> (f32, f32, f32, f32) {
+        let n = 2048usize;
+        let dt = 1.0 / n as f32;
+        let samples: Vec<f32> = (0..n)
+            .map(|k| flow_waveform(wind_type, false, k as f32 * dt, dt, pressure))
+            .collect();
+        let mean = samples.iter().sum::<f32>() / n as f32;
+        let mut total = 0.0_f32;
+        let mut weighted = 0.0_f32;
+        let mut high = 0.0_f32;
+        let mut even = 0.0_f32;
+        for h in 1..=32usize {
+            let w = TAU * h as f32 / n as f32;
+            let (mut re, mut im) = (0.0_f32, 0.0_f32);
+            for (k, &x) in samples.iter().enumerate() {
+                let (s, c) = (w * k as f32).sin_cos();
+                re += (x - mean) * c;
+                im -= (x - mean) * s;
+            }
+            let p = re * re + im * im;
+            total += p;
+            weighted += h as f32 * p;
+            if h >= 10 {
+                high += p;
+            }
+            if h % 2 == 0 {
+                even += p;
+            }
+        }
+        let pos = samples.iter().fold(f32::MIN, |m, &x| m.max(x)) - mean;
+        let neg = mean - samples.iter().fold(f32::MAX, |m, &x| m.min(x));
+        (
+            weighted / total.max(1e-20),
+            high / total.max(1e-20),
+            even / total.max(1e-20),
+            pos / neg.max(1e-6),
+        )
+    }
+
+    #[test]
+    fn wind_flow_excitation_extends_harmonics_and_asymmetry_with_pressure() {
+        for wind_type in [
+            WindType::FluteJet,
+            WindType::SingleReed,
+            WindType::DoubleReed,
+            WindType::LipReed,
+        ] {
+            let (cent_lo, high_lo, even_lo, asym_lo) = flow_metrics(wind_type, 0.25);
+            let (cent_hi, high_hi, even_hi, asym_hi) = flow_metrics(wind_type, 0.95);
+            assert!(
+                cent_hi > cent_lo * 1.15,
+                "{wind_type:?} harmonic centroid should rise with pressure: {cent_lo} -> {cent_hi}"
+            );
+            assert!(
+                high_hi > high_lo * 1.05,
+                "{wind_type:?} high partials should extend with pressure: {high_lo} -> {high_hi}"
+            );
+            assert!(
+                even_hi > even_lo * 1.02,
+                "{wind_type:?} flow pulse should become more asymmetric: even {even_lo} -> {even_hi}"
+            );
+            assert!(
+                asym_hi > asym_lo * 1.10,
+                "{wind_type:?} pulse asymmetry should grow with pressure: {asym_lo} -> {asym_hi}"
+            );
+        }
+        // The cylindrical clarinet excitation must stay half-wave antisymmetric (odd modes).
+        let n = 2048usize;
+        let dt = 1.0 / n as f32;
+        for p in [0.25_f32, 0.95] {
+            let mut odd = 0.0_f32;
+            let mut even = 0.0_f32;
+            for k in 0..n {
+                let ph = k as f32 * dt;
+                let a = flow_waveform(WindType::SingleReed, true, ph, dt, p);
+                let b = flow_waveform(WindType::SingleReed, true, wrap_phase(ph + 0.5), dt, p);
+                odd += a * a;
+                even += (a + b) * (a + b);
+            }
+            assert!(even < odd * 0.02, "cylindrical reed leaked even partials");
+        }
+    }
+
+    fn dominant_hz(samples: &[f32], sr: f32, expected: f32) -> f32 {
+        let f_lo = expected * 0.97;
+        let f_hi = expected * 1.03;
+        let steps = 24;
+        let n = samples.len() as f32;
+        let mut best_f = expected;
+        let mut best = -1.0_f32;
+        for i in 0..=steps {
+            let f = f_lo + (f_hi - f_lo) * i as f32 / steps as f32;
+            let w = TAU * f / sr;
+            let (mut re, mut im) = (0.0_f32, 0.0_f32);
+            for (k, &x) in samples.iter().enumerate() {
+                let win = 0.5 * (1.0 - (TAU * k as f32 / n).cos());
+                let (s, c) = (w * k as f32).sin_cos();
+                re += x * win * c;
+                im -= x * win * s;
+            }
+            let mag = re * re + im * im;
+            if mag > best {
+                best = mag;
+                best_f = f;
+            }
+        }
+        best_f
+    }
+
+    #[test]
+    fn wind_bore_is_stable_and_in_tune_across_types_and_velocity() {
+        let sr = 44100.0_f32;
+        let configs = [
+            (WindType::FluteJet, false),
+            (WindType::SingleReed, false),
+            (WindType::SingleReed, true),
+            (WindType::DoubleReed, false),
+            (WindType::LipReed, false),
+        ];
+        let voicing = WindVoicing::new(
+            1300.0,
+            0.7,
+            120.0,
+            [(900.0, 2.0, 4.0), (2200.0, 2.5, 2.0), (0.0, 1.0, 0.0)],
+        );
+        for &(wind_type, cylindrical_odd) in &configs {
+            for &freq in &[220.0_f32, 587.33] {
+                for &vel in &[0.25_f32, 1.0] {
+                    let mut m = WindBoreModel::new(
+                        wind_type,
+                        sr,
+                        cylindrical_odd,
+                        0.2,
+                        0.75,
+                        0.0,
+                        0.02,
+                        Some(FormantPreset::Nasal),
+                        0.35,
+                        voicing,
+                        17,
+                    );
+                    let n = (0.55 * sr) as usize;
+                    let mut out = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let t = i as f32 / sr;
+                        let env = (t / 0.025).min(1.0);
+                        let y = m.next_sample(freq, sr, env, vel);
+                        assert!(
+                            y.is_finite(),
+                            "{wind_type:?} f={freq} vel={vel} produced non-finite sample"
+                        );
+                        assert!(y.abs() < 2.0, "{wind_type:?} blew up: {y}");
+                        out.push(y);
+                    }
+                    let steady = &out[(0.25 * sr) as usize..];
+                    let level = rms(steady);
+                    assert!(level > 0.003, "{wind_type:?} too quiet: {level}");
+                    let mean = steady.iter().sum::<f32>() / steady.len() as f32;
+                    assert!(
+                        mean.abs() < 0.02 * level,
+                        "{wind_type:?} DC drift: mean={mean} rms={level}"
+                    );
+                    let window = &steady[..4096.min(steady.len())];
+                    let measured = dominant_hz(window, sr, freq);
+                    let rel_err = ((measured - freq) / freq).abs();
+                    assert!(
+                        rel_err < 0.015,
+                        "{wind_type:?} f={freq} vel={vel}: measured {measured} Hz (err {:.2}%)",
+                        rel_err * 100.0
+                    );
+                }
+            }
+        }
+    }
+
+    fn render_wind(
+        wind_type: WindType,
+        breath_noise: f32,
+        breath_env: f32,
+        velocity: f32,
+        seed: u64,
+    ) -> Vec<f32> {
+        let sr = 44100.0_f32;
+        let voicing = WindVoicing::new(1200.0, 0.5, 0.0, [(0.0, 1.0, 0.0); 3]);
+        let mut m = WindBoreModel::new(
+            wind_type,
+            sr,
+            false,
+            breath_noise,
+            0.7,
+            0.0,
+            0.02,
+            None,
+            0.0,
+            voicing,
+            seed,
+        );
+        let n = (0.9 * sr) as usize;
+        (0..n)
+            .map(|_| m.next_sample(440.0, sr, breath_env, velocity))
+            .collect()
+    }
+
+    fn diff_rms(a: &[f32], b: &[f32]) -> f32 {
+        let d: Vec<f32> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+        rms(&d)
+    }
+
+    #[test]
+    fn wind_turbulence_sustains_and_scales_with_pressure() {
+        let sr = 44100.0_f32;
+        let clean = render_wind(WindType::FluteJet, 0.0, 1.0, 1.0, 41);
+        let noisy = render_wind(WindType::FluteJet, 0.6, 1.0, 1.0, 41);
+        let late = (0.45 * sr) as usize..(0.85 * sr) as usize;
+        let attack = 0..(0.04 * sr) as usize;
+        let late_noise = diff_rms(&clean[late.clone()], &noisy[late.clone()]);
+        let attack_noise = diff_rms(&clean[attack.clone()], &noisy[attack]);
+        assert!(
+            late_noise > 0.003,
+            "sustained turbulence should be audible: rms={late_noise}"
+        );
+        assert!(
+            late_noise > attack_noise * 0.2,
+            "turbulence should persist after attack: attack={attack_noise} late={late_noise}"
+        );
+
+        // Noise-only residual scales with breath pressure over time.
+        let low_clean = render_wind(WindType::LipReed, 0.0, 0.4, 1.0, 43);
+        let low_noisy = render_wind(WindType::LipReed, 0.5, 0.4, 1.0, 43);
+        let high_clean = render_wind(WindType::LipReed, 0.0, 1.0, 1.0, 43);
+        let high_noisy = render_wind(WindType::LipReed, 0.5, 1.0, 1.0, 43);
+        let low_res = diff_rms(&low_clean[late.clone()], &low_noisy[late.clone()]);
+        let high_res = diff_rms(&high_clean[late.clone()], &high_noisy[late]);
+        assert!(
+            high_res > low_res * 1.5,
+            "turbulence should grow with pressure: low={low_res} high={high_res}"
+        );
+    }
+
+    #[test]
+    fn wind_formant_response_moves_with_velocity_and_register() {
+        let (c_soft, q_soft) = formant_motion(0.25, -1.0);
+        let (c_loud, q_loud) = formant_motion(0.95, -1.0);
+        assert!(c_loud > c_soft * 1.05);
+        assert!(q_loud < q_soft * 0.90);
+        let (c_lo_reg, q_lo_reg) = formant_motion(0.6, -2.0);
+        let (c_hi_reg, q_hi_reg) = formant_motion(0.6, 2.0);
+        assert!(c_hi_reg > c_lo_reg * 1.08);
+        assert!(q_hi_reg < q_lo_reg * 0.90);
+
+        // A voicing formant at 1200 Hz is probed at 1100 Hz: soft/low-register playing
+        // keeps its center near the probe (stronger response); loud/high-register playing
+        // shifts the center up and lowers Q (weaker response at the probe).
+        let sr = 44100.0_f32;
+        let probe = 1100.0_f32;
+        let response = |pressure: f32, register: f32| {
+            let (center, q) = formant_motion(pressure, register);
+            let mut body = InstrumentBody::new(0.0, 0.0, &[(1200.0, 6.0, 12.0)], sr);
+            let n = (0.2 * sr) as usize;
+            let mut sum = 0.0_f32;
+            for i in 0..n {
+                let x = (TAU * probe * i as f32 / sr).sin();
+                let y = body.process_morph(x, center, q);
+                if i >= n / 2 {
+                    sum += y * y;
+                }
+            }
+            (sum / (n / 2) as f32).sqrt()
+        };
+        let soft = response(0.25, -1.0);
+        let loud = response(0.95, 2.0);
+        assert!(
+            soft > loud * 1.15,
+            "formant response should move with velocity/register: soft={soft} loud={loud}"
+        );
+    }
+
+    fn render_plucked(seed: u64, freq: f32, sr: f32, seconds: f32) -> Vec<f32> {
+        let mut s = PluckedStringModel::new(
+            freq,
+            sr,
+            0.9,
+            0.22,
+            0.78,
+            1.8,
+            0.08,
+            0.2,
+            0.0,
+            [(200.0, 3.0, 0.3), (450.0, 4.0, 0.2), (0.0, 1.0, 0.0)],
+            0.8,
+            0.25,
+            seed,
+        );
+        let n = (seconds * sr) as usize;
+        (0..n).map(|_| s.next_sample(freq, sr)).collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f64 = samples.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        (sum / samples.len() as f64).sqrt() as f32
+    }
 
     #[test]
     fn plucked_string_is_tuned_and_decays() {
@@ -928,5 +1483,121 @@ mod tests {
             s.next_sample(440.0, sr);
         }
         assert!(s.next_sample(440.0, sr).abs() < 0.02);
+    }
+
+    #[test]
+    fn plucked_string_sympathetic_beat_survives_cents_bounds() {
+        let sr = 44100.0;
+        for (freq, upper_hz) in [(55.0_f32, 0.39_f32), (220.0, 1.55)] {
+            let mut min_beat = f32::INFINITY;
+            let mut max_beat = 0.0_f32;
+            for seed in 1..=128 {
+                let mut string = PluckedStringModel::new(
+                    freq,
+                    sr,
+                    0.8,
+                    0.18,
+                    0.7,
+                    2.0,
+                    0.1,
+                    0.25,
+                    0.0,
+                    [(180.0, 3.0, 0.3), (420.0, 3.8, 0.28), (1100.0, 2.4, 0.16)],
+                    0.75,
+                    0.3,
+                    seed,
+                );
+                string.next_sample(freq, sr);
+                let sym_hz = string.sym_rot_im.atan2(string.sym_rot_re) * sr / TAU;
+                let beat_hz = (sym_hz - string.cached_freq).abs();
+                assert!(
+                    (0.34..upper_hz).contains(&beat_hz),
+                    "{freq} Hz, seed {seed}: {beat_hz} Hz"
+                );
+                min_beat = min_beat.min(beat_hz);
+                max_beat = max_beat.max(beat_hz);
+            }
+            if freq == 220.0 {
+                assert!(
+                    max_beat - min_beat > 0.8,
+                    "seeds produced too little pitch variation"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plucked_string_seed_changes_attack_and_sustain() {
+        let sr = 44100.0;
+        let a = render_plucked(11, 220.0, sr, 1.0);
+        let b = render_plucked(7919, 220.0, sr, 1.0);
+        for (label, lo, hi) in [
+            ("attack", 0.0_f32, 0.15_f32),
+            ("sustain", 0.40_f32, 0.90_f32),
+        ] {
+            let (lo, hi) = ((lo * sr) as usize, (hi * sr) as usize);
+            let sa = rms(&a[lo..hi]);
+            let diff: Vec<f32> = a[lo..hi]
+                .iter()
+                .zip(&b[lo..hi])
+                .map(|(x, y)| x - y)
+                .collect();
+            let rel = rms(&diff) / sa.max(1e-6);
+            assert!(
+                rel > 0.02,
+                "{label} is too seed-invariant: relative difference {rel:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn plucked_string_same_seed_is_deterministic() {
+        let sr = 44100.0;
+        let a = render_plucked(424242, 196.0, sr, 0.6);
+        let b = render_plucked(424242, 196.0, sr, 0.6);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn plucked_string_stays_finite_and_bounded_over_long_render() {
+        let sr = 44100.0;
+        let cases = [
+            (1_u64, 55.0_f32, 1.0_f32, 0.0_f32, 0.99_f32, 3.0_f32),
+            (2, 440.0, 1.0, 0.0, 0.99, 2.5),
+            (3, 1760.0, 0.9, 0.4, 0.9, 4.0),
+            (4, 82.4, 0.5, 0.8, 0.5, 0.2),
+        ];
+        for (seed, freq, vel, buzz, brightness, rt60) in cases {
+            let mut s = PluckedStringModel::new(
+                freq,
+                sr,
+                vel,
+                0.18,
+                brightness,
+                rt60,
+                0.1,
+                0.25,
+                buzz,
+                [(180.0, 3.0, 0.3), (420.0, 3.8, 0.28), (1100.0, 2.4, 0.16)],
+                0.75,
+                0.3,
+                seed,
+            );
+            let mut peak = 0.0_f32;
+            let frames = (8.0 * sr) as usize;
+            for i in 0..frames {
+                if i == (4.0 * sr) as usize {
+                    s.release();
+                }
+                let y = s.next_sample(freq, sr);
+                assert!(y.is_finite(), "seed {seed} produced non-finite output");
+                peak = peak.max(y.abs());
+            }
+            assert!(peak > 0.001, "seed {seed} produced silence");
+            assert!(
+                peak <= 1.5,
+                "seed {seed} / {freq} Hz exceeded bound: peak={peak}"
+            );
+        }
     }
 }

@@ -78,8 +78,8 @@ enum WindSource {
 enum EngineRuntime {
     Plucked {
         params: PluckedParams,
-        primary: PluckedStringModel,
-        secondary: Option<PluckedStringModel>,
+        primary: Box<PluckedStringModel>,
+        secondary: Option<Box<PluckedStringModel>>,
         cab_lp: SvfFilter,
         env_hold_level: f32,
         released: bool,
@@ -253,6 +253,11 @@ impl Voice {
                     } else {
                         p.rt60
                     };
+                    // The voice seed already encodes age/note/channel; fold in the
+                    // instrument identity so every string/voice gets a deterministic but
+                    // distinct personality (tuning, damping, beating, contact evolution).
+                    let string_seed =
+                        seed ^ ((preset.bank as u64) << 40) ^ ((preset.program as u64) << 32);
                     let primary = PluckedStringModel::new(
                         effective_hz,
                         sr,
@@ -266,10 +271,10 @@ impl Voice {
                         p.body_specs,
                         p.body_dry,
                         p.body_wet,
-                        seed,
+                        string_seed,
                     );
                     let secondary = if p.octave_double {
-                        Some(PluckedStringModel::new(
+                        Some(Box::new(PluckedStringModel::new(
                             effective_hz * 2.0,
                             sr,
                             velocity * 0.85,
@@ -282,11 +287,11 @@ impl Voice {
                             p.body_specs,
                             p.body_dry,
                             p.body_wet,
-                            seed ^ 0x5555_AAAA,
-                        ))
+                            string_seed ^ 0x5555_AAAA,
+                        )))
                     } else if p.harmonic_bell {
                         // Add gentle fundamental anchor under harmonic bell chime
-                        Some(PluckedStringModel::new(
+                        Some(Box::new(PluckedStringModel::new(
                             base_hz,
                             sr,
                             velocity * 0.55,
@@ -299,14 +304,14 @@ impl Voice {
                             p.body_specs,
                             p.body_dry,
                             p.body_wet,
-                            seed ^ 0x3333_7777,
-                        ))
+                            string_seed ^ 0x3333_7777,
+                        )))
                     } else {
                         None
                     };
                     EngineRuntime::Plucked {
                         params: p,
-                        primary,
+                        primary: Box::new(primary),
                         secondary,
                         cab_lp: SvfFilter::new(),
                         env_hold_level: 1.0,
@@ -1117,6 +1122,52 @@ impl Voice {
 mod tests {
     use super::*;
     use crate::presets::get_preset;
+
+    fn render_plucked_voice(age: u64, sr: f32, seconds: f32) -> Vec<f32> {
+        let preset = get_preset(24); // Acoustic Guitar (Nylon)
+        let mut voice = Voice::new(0, 60, 100, preset, sr, age, 0.0, 0.0);
+        let frames = (seconds * sr) as usize;
+        (0..frames)
+            .map(|_| {
+                let (l, r) = voice.render_sample(sr, 1.0, 0.0, 1.0);
+                assert!(l.is_finite() && r.is_finite());
+                0.5 * (l + r)
+            })
+            .collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f64 = samples.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        (sum / samples.len() as f64).sqrt() as f32
+    }
+
+    #[test]
+    fn plucked_voice_seed_is_deterministic_and_changes_attack_and_sustain() {
+        let sr = 44100.0;
+        let a = render_plucked_voice(17, sr, 0.8);
+        let b = render_plucked_voice(17, sr, 0.8);
+        assert_eq!(a, b);
+        let c = render_plucked_voice(29, sr, 0.8);
+        for (label, lo, hi) in [
+            ("attack", 0.0_f32, 0.15_f32),
+            ("sustain", 0.35_f32, 0.75_f32),
+        ] {
+            let (lo, hi) = ((lo * sr) as usize, (hi * sr) as usize);
+            let diff: Vec<f32> = a[lo..hi]
+                .iter()
+                .zip(&c[lo..hi])
+                .map(|(x, y)| x - y)
+                .collect();
+            let rel = rms(&diff) / rms(&a[lo..hi]).max(1e-6);
+            assert!(
+                rel > 0.02,
+                "{label} is too voice-seed-invariant: relative difference {rel:.4}"
+            );
+        }
+    }
 
     /// PR #21 review regression: a held Rhodes (GM 4) note must not be
     /// terminated by a single near-zero sample once it passes 2.5 s while

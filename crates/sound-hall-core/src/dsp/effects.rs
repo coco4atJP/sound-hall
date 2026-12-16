@@ -431,6 +431,7 @@ pub struct MasterLimiter {
     avg_ring: Vec<f32>,
     pos: usize,
     avg_sum: f64,
+    applied_gain: f32,
     release_coeff: f32,
     env: f32,
 }
@@ -461,6 +462,7 @@ impl MasterLimiter {
             avg_ring: vec![1.0; lookahead],
             pos: 0,
             avg_sum: lookahead as f64,
+            applied_gain: 1.0,
             release_coeff: (-1.0 / (0.12 * sr)).exp(),
             env: 1.0,
         }
@@ -479,6 +481,21 @@ impl MasterLimiter {
         } else {
             Self::CEILING
         };
+        // Recompute the requests for buffered audio, but preserve the waveform, delay,
+        // and envelope history across a live change.
+        for i in 0..self.lookahead {
+            let peak = self.delay_l[i].abs().max(self.delay_r[i].abs());
+            self.req_ring[i] = Self::required_gain(peak, self.ceiling);
+        }
+    }
+
+    #[inline]
+    fn required_gain(peak: f32, ceiling: f32) -> f32 {
+        if peak > ceiling {
+            ceiling / peak
+        } else {
+            1.0
+        }
     }
 
     /// Current linear limiter ceiling (default [`Self::CEILING`] = 0.944 ≈ -0.5 dBFS).
@@ -488,7 +505,7 @@ impl MasterLimiter {
 
     /// Current gain reduction factor (1.0 = no limiting).
     pub fn gain(&self) -> f32 {
-        (self.avg_sum / self.lookahead as f64) as f32
+        self.applied_gain
     }
 
     pub fn reset(&mut self) {
@@ -499,6 +516,7 @@ impl MasterLimiter {
         self.pos = 0;
         self.avg_sum = self.lookahead as f64;
         self.env = 1.0;
+        self.applied_gain = 1.0;
     }
 
     #[inline]
@@ -509,12 +527,7 @@ impl MasterLimiter {
         let pos = self.pos;
 
         let peak = l.abs().max(r.abs());
-        let req = if peak > self.ceiling {
-            self.ceiling / peak
-        } else {
-            1.0
-        };
-        self.req_ring[pos] = req;
+        self.req_ring[pos] = Self::required_gain(peak, self.ceiling);
 
         // Minimum required gain over the look-ahead window
         let mut min_req = 1.0_f32;
@@ -536,8 +549,13 @@ impl MasterLimiter {
 
         // Delay audio by n - 1 samples
         let read = (pos + 1) % n;
-        let out_l = self.delay_l[read] * gain;
-        let out_r = self.delay_r[read] * gain;
+        let delayed_l = self.delay_l[read];
+        let delayed_r = self.delay_r[read];
+        // A newly lowered ceiling cannot retroactively change the look-ahead average.
+        // Enforce it immediately with linked gain, not individual sample clipping.
+        self.applied_gain = gain.min(self.req_ring[read]);
+        let out_l = delayed_l * self.applied_gain;
+        let out_r = delayed_r * self.applied_gain;
         self.delay_l[pos] = l;
         self.delay_r[pos] = r;
         self.pos = read;
@@ -663,6 +681,24 @@ mod tests {
             max_out = max_out.max(l.abs()).max(r.abs());
         }
         assert!(max_out <= 0.5 + 1e-3, "max_out={max_out}");
+    }
+
+    #[test]
+    fn live_ceiling_reduces_queued_audio_without_flushing_delay() {
+        let mut lim = MasterLimiter::new(44100.0);
+        let latency = lim.latency();
+        for _ in 0..latency {
+            assert_eq!(lim.process(0.75, -0.375), (0.0, 0.0));
+        }
+
+        lim.set_ceiling(0.25);
+        for frame in 0..latency {
+            let (l, r) = lim.process(0.0, 0.0);
+            assert!(l > 0.0 && l <= 0.25, "queued frame {frame}: {l}");
+            assert_eq!(r, -0.5 * l, "stereo gain at frame {frame}");
+            assert!((lim.gain() * 0.75 - l).abs() < 1e-7);
+        }
+        assert_eq!(lim.process(0.0, 0.0), (0.0, 0.0));
     }
 
     #[test]

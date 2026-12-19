@@ -1,0 +1,356 @@
+session 1
+# Harbor Lights  |  横浜、桟橋の灯
+# Quarter-note beats. The five-note call moves from wood to brass to FM glass.
+tempo 0 96
+tempo 8 102 ramp
+tempo 28 102
+tempo 32 106 ramp
+tempo 44 106
+tempo 48 100 ramp
+tempo 56 100
+tempo 60 88 ramp
+tempo 64 76 ramp
+end 64
+
+# The last two notes lean back against the beat.
+clip signal 4
+note 0.54 0.37 F#4 81
+note 1.02 0.41 A4 88
+note 1.55 0.91 E5 95
+note 2.57 0.38 D5 78
+note 3.03 0.82 C#5 85
+
+clip reply 4
+note 0.01 1.24 B4 84
+note 1.55 0.64 G#4 79
+note 2.54 0.33 E4 68
+note 3.01 0.79 F#4 77
+
+# Bass drum, side stick and loosely swung hats. The kick skips the second downbeat.
+clip pocket 8
+note 0 0.2 36 85
+note 0.012 0.12 42 73
+note 0.559 0.12 42 54
+note 1.023 0.12 37 86
+note 1.031 0.12 42 67
+note 1.542 0.2 36 63
+note 1.563 0.12 42 60
+note 2.012 0.12 42 81
+note 2.53 0.2 36 78
+note 2.556 0.12 42 52
+note 3.031 0.12 37 96
+note 3.044 0.12 42 65
+note 3.551 0.12 42 59
+note 4.024 0.12 42 74
+note 4.52 0.2 36 80
+note 4.56 0.12 42 54
+note 5.019 0.12 37 81
+note 5.038 0.12 42 72
+note 5.555 0.12 42 56
+note 6.001 0.2 36 85
+note 6.016 0.12 42 81
+note 6.538 0.12 46 58
+note 7.022 0.12 44 78
+note 7.04 0.12 37 97
+note 7.55 0.12 42 58
+
+clip shaker 4
+note 0.03 0.1 70 64
+note 0.31 0.1 70 45
+note 0.56 0.1 70 78
+note 1.01 0.1 70 59
+note 1.55 0.1 70 80
+note 2.04 0.1 70 61
+note 2.31 0.1 70 48
+note 2.57 0.1 70 74
+note 3.02 0.1 70 65
+note 3.54 0.1 70 81
+
+# A grand plays the low D alone, then leaves the roots to the bass.
+track grand 0 0:0 volume=84 pan=49 reverb=37
+curve expression 0=127 7=127 8=117 24=118 27=115 29=127 31.6=127 32=120 39=118 44=114 47=118 56=118 60=127
+step sustain 0=127 3.89=0 4=127 7.82=0 28=127 31.8=0 60=127 63.62=0
+note 0 2.91 D2 72
+note 0.05 2.43 A2 64
+note 0.11 2.25 F#3,C#4 70
+note 0.17 2.1 E4 76
+note 2.56 0.88 A3,E4 61
+note 4.01 2.87 D2 68
+note 4.06 1.76 G#3,B3 66
+note 4.12 1.64 C#4,F#4 71
+note 6.02 0.75 B3,D4 57
+note 6.56 0.72 G#4 62
+note 7.54 0.25 E4 65
+
+# F#m7, Em9 to F#7(b9), Bm9, E13, Em9 to A13, D6/9.
+note 8.018 1.18 A3,C#4,E4 72
+note 9.558 0.44 F#3,A3,C#4 60
+note 10.54 1.09 A3,C#4,E4 67
+note 12.04 1.31 G3,B3,D4,F#4 68
+note 13.57 0.28 B3,D4 57
+note 14.03 1.28 A#3,E4,G4 72
+note 15.53 0.27 A#3,C#4 61
+note 16.012 1.29 A3,C#4,D4,F#4 69
+note 17.56 0.49 F#3,A3,D4 64
+note 19.04 0.63 A3,C#4,F#4 66
+note 19.55 1.26 G#3,D4 73
+note 20.06 0.72 F#4,B4 66
+note 21.57 0.47 G#3,C#4,D4 64
+note 22.56 1.05 B3,D4,F#4 68
+note 24.04 1.19 G3,B3,D4,F#4 71
+note 25.55 0.3 D4,F#4 55
+note 26.01 0.82 G3,B3,C#4,F#4 70
+note 27.55 0.32 G3,C#4,E4 62
+note 28.01 2.04 F#3,A3,B3,E4 67
+note 29.55 0.74 A4 69
+note 30.04 0.75 B4 76
+note 30.57 0.69 C#5 79
+note 31.04 0.64 E5 83
+note 31.57 0.34 F#5 73
+
+# The same call over IV; the borrowed minor IV darkens its answer.
+note 32.02 1.41 B3,D4,F#4,A4 76
+note 33.56 0.39 G3,B3,D4 63
+note 34.54 1.12 D4,F#4,A4 67
+note 36.03 1.51 Bb3,D4,E4,A4 72
+note 37.55 0.41 G3,Bb3,E4 65
+note 38.58 0.87 Bb3,D4,A4 66
+note 40.02 1.34 A3,C#4,E4,G#4 72
+note 41.56 0.32 E4,G#4 57
+note 42.03 1.23 A3,C4,D#4,G4 72
+note 43.55 0.26 A3,D#4 56
+note 44.02 1.35 G3,B3,D4,F#4 73
+note 45.54 0.29 B3,D4 63
+note 46.04 0.85 G3,B3,D4,E4 73
+note 47.03 0.36 G3,Bb3,C#4,E4 69
+
+# Return. The A pedal resolves under a final hand-rolled D6/9.
+note 48.015 1.28 F#3,A3,C#4,E4 73
+note 49.55 0.41 A3,C#4 62
+note 50.57 0.92 C#4,E4,F#4 65
+note 52.02 1.52 G#3,B3,C#4,F#4 70
+note 53.56 0.44 B3,D4 62
+note 54.57 0.87 G#3,C#4,F#4 68
+note 56.03 1.56 G3,B3,D4,F#4 66
+note 58.015 0.41 G3,B3,C#4,E4 71
+note 58.57 0.99 G3,Bb3,C#4,E4 64
+note 60 2.73 D2 68
+note 60.05 2.6 A2 59
+note 60.12 2.42 F#3 65
+note 60.18 2.31 B3,E4 67
+note 60.26 2.17 A4 71
+note 61.59 1.42 D5 66
+
+# Fingered, with an occasional leading tone into the next bar.
+track upright 1 3:8 volume=105 pan=62 reverb=16
+note 7.01 0.42 E2 74
+note 7.53 0.34 F2 71
+note 8 1.34 F#2 95
+note 9.55 0.51 C#3 76
+note 10.52 0.85 A2 86
+note 11.54 0.33 F#2 73
+note 12.01 1.41 E2 90
+note 13.55 0.35 B2 81
+note 14.01 1.23 F#2 93
+note 15.52 0.32 A#2 73
+note 16 1.27 B1 96
+note 17.54 0.63 F#2 83
+note 18.52 0.87 B2 87
+note 19.56 0.32 D#2 72
+note 20.01 1.28 E2 94
+note 21.53 0.58 B2 79
+note 22.02 0.86 G#2 83
+note 23.54 0.33 F#2 77
+note 24.02 1.28 E2 92
+note 25.55 0.3 B2 79
+note 26 1.26 A1 91
+note 27.51 0.32 C#2 77
+note 28 1.79 D2 93
+note 30.01 0.85 A2 81
+note 31.54 0.28 F#2 72
+note 32 1.25 G2 96
+note 33.54 0.73 D3 84
+note 34.51 0.87 B2 86
+note 35.56 0.29 D3 73
+note 36.01 1.23 G2 95
+note 37.55 0.41 D3 83
+note 38.03 0.88 Bb2 87
+note 39.53 0.32 G2 73
+note 40 1.31 F#2 92
+note 41.54 0.32 C#3 81
+note 42.01 1.38 B1 93
+note 43.54 0.38 D#2 77
+note 44.01 1.42 E2 97
+note 45.55 0.34 B2 81
+note 46 0.88 A1 94
+note 47.04 0.31 A2 79
+note 48 1.35 D2 95
+note 49.54 0.47 A2 83
+note 50.53 0.91 F#2 87
+note 51.54 0.32 E2 72
+note 52 1.49 D2 91
+note 53.55 0.43 G#2 77
+note 54.04 0.91 B2 82
+note 55.54 0.34 G#2 70
+note 56 1.28 A2 89
+note 57.55 0.34 E2 76
+note 58 1.32 A1 87
+note 59.54 0.31 C#2 68
+note 60.02 2.13 D2 81
+
+track flugel 2 3:11 volume=102 pan=68 reverb=42
+patch vibrato_depth_cents=7 scoop_cents=-13
+curve expression 0=104 8=112 9.6=124 11.8=104 14=119 16=111 17=123 19=106 22=118 24=105 26=121 28=112 30=87 32=119 34=126 36=107 38=121 40=105 42=120 45=126 47=108 48=113 50=126 52=112 55=117 57=108 58.7=122 61=108 62.6=71
+curve bend 0=0 16=0 17.24=0 17.5=-28 17.55=0 28=0 29.02=0 29.5=-35 29.8=0 36=0 37.22=0 37.51=-33 37.57=0 60=0 61.91=0 62.31=-16 62.6=-48
+play signal 8
+note 12.02 0.86 B4 83
+note 13.05 0.36 G4 75
+note 13.58 0.34 B4 81
+note 14.04 0.95 A#4 87
+note 15.53 0.37 C#5 78
+note 16.01 1.43 D5 92
+note 17.58 0.37 C#5 81
+note 18.04 0.87 B4 79
+note 19.56 0.38 F#4 75
+note 20.02 0.92 G#4 87
+note 21.55 0.41 B4 83
+note 22.05 1.39 C#5 91
+note 24.04 0.86 B4 85
+note 25.02 0.39 G4 78
+note 25.53 0.89 E4 80
+note 26.57 0.35 C#4 72
+note 27.03 0.72 E4 79
+note 28.02 1.55 F#4 84
+play signal 32 transpose=5 velocity=0.95
+note 36.03 1.45 E5 90
+note 37.58 0.42 D5 78
+note 38.04 0.81 Bb4 83
+note 39.55 0.39 A4 71
+note 40.04 0.82 G#4 83
+note 41.03 0.35 A4 77
+note 41.56 0.36 C#5 82
+note 42.03 0.94 D#5 89
+note 43.55 0.35 F#5 81
+note 44.02 1.31 E5 96
+note 45.55 0.41 B4 85
+note 46.02 0.86 D5 88
+note 47.03 0.41 C#5 78
+play signal 48
+play reply 52
+note 56.03 0.88 G4 80
+note 57.02 0.4 B4 82
+note 57.54 0.39 D5 85
+note 58.01 0.42 C#5 87
+note 58.58 0.95 E5 89
+note 60.06 2.41 D5 84
+
+# Short answers on the opposite side of the stage.
+track marimba 3 0:12 volume=99 pan=86 reverb=48
+play signal 0
+play reply 4
+note 11.51 0.28 A5 73
+note 12.02 0.35 F#5 79
+note 12.53 0.41 D5 70
+note 15.02 0.27 G5 67
+note 15.53 0.31 E5 73
+note 18.56 0.28 F#5 77
+note 19.03 0.26 D5 73
+note 19.54 0.38 B4 69
+note 23.03 0.31 E5 76
+note 23.57 0.27 F#5 69
+note 27.57 0.24 A4 65
+note 28.05 0.36 E5 78
+note 28.57 0.42 D5 67
+note 31.58 0.29 A5 71
+note 35.55 0.31 D5 65
+note 36.02 0.39 A4 71
+note 38.57 0.32 G4 66
+note 39.03 0.31 Bb4 72
+note 39.56 0.34 D5 79
+note 40.04 0.35 E5 75
+note 42.55 0.35 G4 73
+note 43.05 0.32 C5 75
+note 43.56 0.35 D#5 80
+note 47.57 0.33 E4 70
+play signal 48 velocity=0.71
+note 55.55 0.34 B4 63
+note 56.02 0.36 D5 71
+note 56.56 0.31 F#5 76
+note 58.58 0.43 Bb4 66
+note 59.03 0.37 A4 64
+note 60.54 0.36 F#4 64
+note 61.02 0.4 A4 68
+note 61.56 0.55 E5 74
+note 62.11 0.72 D5 69
+
+# A soft digital reflection, one octave higher and a sixteenth late.
+track glass 4 0:5 volume=74 pan=29 reverb=74 chorus=36
+patch op2.ratio=3 op2.level=0.31 op4.ratio=5.02 op4.level=0.19 attack=0.012 release=0.52
+play signal 0.25 transpose=12 velocity=0.83
+play reply 4.25 transpose=12 velocity=0.78
+play signal 28.25 transpose=12 velocity=0.77
+play signal 48.25 transpose=12 velocity=0.76
+play reply 52.25 transpose=12 velocity=0.74
+note 61.8 0.48 E6 56
+note 62.35 0.77 D6 63
+
+# Common tones cross the changes; the diffuse layer swells into the bridge.
+track tide 5 0:89 volume=77 reverb=48 chorus=44
+patch cutoff_hz=1020 attack=0.49 release=0.79 unison_detune_cents=8 lfo_rate=0.43
+curve expression 0=63 6=104 10=83 20=99 26=88 30=74 33=114 36=104 44=118 47=67 50=104 56=90 60=105 63=63
+curve pan 0=55 16=77 32=50 48=79 63=64
+note 0.21 7.3 C#4,E4 67
+note 4.02 3.56 B3 61
+note 8.03 3.56 A3,E4 67
+note 12.06 1.57 G3,B3 65
+note 14.01 1.56 A#3,E4 67
+note 16.05 3.56 D4,F#4 70
+note 20.02 3.47 B3,D4 68
+note 24.03 3.54 G3,F#4 66
+note 28.03 3.43 B3,E4 64
+note 32.06 7.53 D4,A4 72
+note 32.07 3.56 B3 70
+note 36.04 3.47 Bb3 71
+note 40.02 1.58 A3,E4 71
+note 42.03 1.58 A3,D#4 71
+note 44.04 2.69 B3,D4 73
+note 48.01 7.57 C#4,E4 71
+note 52.03 3.43 B3 67
+note 56.04 1.58 G3,D4 70
+note 58.02 1.5 G3,C#4 67
+note 60.07 2.89 A3,B3,E4 66
+
+track kit 9 drums volume=88 pan=63 reverb=17
+note 4.04 0.15 44 58
+note 5.54 0.15 42 50
+note 6.01 0.15 44 69
+note 7.02 0.15 37 67
+note 7.53 0.15 46 54
+play pocket 8 repeat=2
+play shaker 16 repeat=3 velocity=0.85
+note 24.01 0.17 36 81
+note 24.51 0.17 42 59
+note 25.02 0.17 37 81
+note 26.01 0.17 36 77
+note 26.54 0.17 42 65
+note 27.03 0.17 37 87
+note 27.55 0.17 46 63
+note 28 0.2 36,44 73
+note 30.01 0.17 44 68
+note 31.05 0.17 37 74
+note 31.56 0.17 45 59
+play pocket 32 repeat=2 velocity=1.04
+play shaker 32 repeat=4
+note 32 0.21 49 49
+note 43.56 0.18 38 47
+note 47.29 0.17 38 53
+note 47.54 0.18 45 64
+play pocket 48 velocity=0.96
+note 56.01 0.19 36 78
+note 56.56 0.15 42 56
+note 57.03 0.15 37 78
+note 58 0.19 36 73
+note 58.58 0.15 44 78
+note 59.04 0.15 37 61
+note 60.01 0.2 36 74
+note 60.06 0.15 51 58

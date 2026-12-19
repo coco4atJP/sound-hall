@@ -51,6 +51,13 @@ class SoundHallWorkletProcessor extends AudioWorkletProcessor {
       case "noteOff":
         this.synth.noteOff(msg.channel ?? 0, msg.note);
         break;
+      case "setPatch":
+        try {
+          this.synth.setPatch(msg.channel ?? 0, msg.bank ?? 0, msg.program, msg.parameters);
+        } catch (err) {
+          this.port.postMessage({ type: "error", message: String(err) });
+        }
+        break;
       case "programChange":
         this.synth.programChange(msg.channel ?? 0, msg.program);
         break;

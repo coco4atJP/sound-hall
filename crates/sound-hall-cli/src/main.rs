@@ -1,3 +1,4 @@
+mod agent;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -23,6 +24,8 @@ USAGE:
   sound-hall <COMMAND> [OPTIONS]
 
 COMMANDS:
+  agent <list|patch|check|render> ...
+      Agent 用の音色設計・演奏セッション・音声解析。sound-hall agent help で詳細を表示
   list [--family <name>] [--search <query>] [--bank <0|1|2|3>] [--wagakki] [--orchestra] [--jazz] [--drums]
       GM全128楽器＋和楽器(Bank 1)・オーケストラ(Bank 2)・ジャズ(Bank 3)バンク、または47ドラムキットを一覧表示
   info <program_or_name>
@@ -33,9 +36,9 @@ COMMANDS:
       和音（アルペジオ対応）を合成してWAV書き出し / 試聴再生
   demo [name|list] [--out path.wav] [--play] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       内蔵デモ曲の一覧表示またはレンダリング・再生 (orchestra, jazz, wagakki, matsuri, gagaku, electronic, gm-tour)
-  render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
+  render <input.mid|input.shs|input.shp> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       MIDI (.mid) またはスコア (.shs) ファイルをWAVにレンダリング
-  play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
+  play <input.mid|input.shs|input.shp> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       MIDI (.mid) またはスコア (.shs) ファイルを即座に再生
   benchmark [--voices 32] [--seconds 10] [--sample-rate 44100]
       マルチボイス同時発音の処理速度・リアルタイム倍率を測定
@@ -417,7 +420,7 @@ fn play_samples(sample_rate: u32, samples: &[f32], normalize: bool) -> Result<()
     }
 }
 
-fn load_song(path: &Path) -> Result<MidiSong, String> {
+fn load_song(path: &Path, engine: &mut SoundHallEngine) -> Result<MidiSong, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -430,7 +433,12 @@ fn load_song(path: &Path) -> Result<MidiSong, String> {
     } else {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        parse_score(&text).map_err(|e| format!("{e}"))
+        if ext == "shp" || sound_hall_core::session::is_session(&text) {
+            let s = sound_hall_core::session::parse_session(&text).map_err(|e| e.to_string())?;
+            agent::prepare(s, engine)
+        } else {
+            parse_score(&text).map_err(|e| format!("{e}"))
+        }
     }
 }
 
@@ -901,7 +909,7 @@ fn cmd_demo(args: &[String]) {
 
 fn cmd_render(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
+        die("usage: sound-hall render <input.mid|input.shs|input.shp> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
     }
     let input = PathBuf::from(&args[0]);
     let mut out_path: Option<PathBuf> = None;
@@ -958,9 +966,9 @@ fn cmd_render(args: &[String]) {
     }
 
     let out = out_path.unwrap_or_else(|| input.with_extension("wav"));
-    let song = load_song(&input).unwrap_or_else(|e| die(&e));
-    let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
+    let song = load_song(&input, &mut engine).unwrap_or_else(|e| die(&e));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
     engine.set_reverb_mix(reverb);
     master.apply(&mut engine);
 
@@ -989,7 +997,7 @@ fn cmd_render(args: &[String]) {
 
 fn cmd_play(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
+        die("usage: sound-hall play <input.mid|input.shs|input.shp> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
     }
     let input = PathBuf::from(&args[0]);
     let mut sample_rate = 44100u32;
@@ -1037,9 +1045,9 @@ fn cmd_play(args: &[String]) {
         i += 1;
     }
 
-    let song = load_song(&input).unwrap_or_else(|e| die(&e));
-    let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
+    let song = load_song(&input, &mut engine).unwrap_or_else(|e| die(&e));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
     engine.set_reverb_mix(reverb);
     master.apply(&mut engine);
     let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
@@ -1316,6 +1324,7 @@ fn main() {
 
     match args[0].as_str() {
         "-h" | "--help" | "help" => print_help(),
+        "agent" => agent::run(&args[1..]),
         "list" => cmd_list(&args[1..]),
         "info" => cmd_info(&args[1..]),
         "note" => cmd_note(&args[1..]),

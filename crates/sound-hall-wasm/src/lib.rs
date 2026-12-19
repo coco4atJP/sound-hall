@@ -1,22 +1,33 @@
 //! Zero-dependency WebAssembly C-ABI bindings for `sound-hall-core`.
 //!
 //! Includes live MIDI synthesis, sample-accurate sequencer playback for built-in demos,
-//! `.shs` scores, and Standard MIDI Files (`.mid`), real-time keyboard/channel telemetry,
+//! `.shs` scores, `.shp` sessions, and Standard MIDI Files (`.mid`), real-time keyboard/channel telemetry,
 //! and in-memory 16-bit PCM WAV rendering.
+
+mod patch;
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::slice;
 
+use sound_hall_core::session::{is_session, parse_session};
 use sound_hall_core::{
     all_drums, all_presets, jazz_presets, list_demos, orchestra_presets, parse_demo, parse_score,
-    parse_smf, wagakki_presets, write_wav_i16, MidiEvent, MidiSequencer, MidiSong, SoundHallEngine,
+    parse_smf, wagakki_presets, write_wav_i16, MidiEvent, MidiSequencer, MidiSong, PresetMetadata,
+    SoundHallEngine,
 };
+
+// Keep the score's release window identical in playback and export.
+const TAIL_SECONDS: f64 = 1.6;
+const MAX_WAV_SECONDS: f64 = 300.0;
 
 /// Opaque studio state wrapping `SoundHallEngine` with a real-time sequencer,
 /// visual telemetry, error reporting, and WAV export buffer.
 pub struct WasmStudio {
     engine: SoundHallEngine,
     song: Option<MidiSong>,
+    // Session instruments are part of the score. Live overrides affect only the engine.
+    patches: [Option<PresetMetadata>; 16],
+    patch_info: Vec<u8>,
     seq_playing: bool,
     seq_cursor_frame: usize,
     seq_event_idx: usize,
@@ -40,6 +51,8 @@ impl WasmStudio {
         Self {
             engine,
             song: None,
+            patches: [None; 16],
+            patch_info: Vec::new(),
             seq_playing: false,
             seq_cursor_frame: 0,
             seq_event_idx: 0,
@@ -132,7 +145,7 @@ impl WasmStudio {
     }
 
     pub fn all_notes_off(&mut self) {
-        self.active_notes_bitmap = [0; 2];
+        self.clear_telemetry_notes();
         self.engine.all_notes_off();
     }
 
@@ -143,6 +156,7 @@ impl WasmStudio {
         self.clear_telemetry_notes();
         self.channel_programs = [0; 16];
         self.channel_banks = [0; 16];
+        self.channel_last_note = [60; 16];
         self.engine.reset();
     }
 
@@ -167,42 +181,60 @@ impl WasmStudio {
         }
     }
 
-    fn set_loaded_song(&mut self, song: MidiSong) -> f32 {
+    fn set_loaded_song(&mut self, song: MidiSong, patches: [Option<PresetMetadata>; 16]) -> f32 {
         let sr = self.engine.sample_rate() as f64;
-        let total_secs = (song.duration_secs + 1.2).clamp(0.2, MidiSequencer::MAX_RENDER_SECONDS);
+        let total_secs =
+            (song.duration_secs + TAIL_SECONDS).clamp(0.2, MidiSequencer::MAX_RENDER_SECONDS);
         self.seq_total_frames = ((total_secs * sr).ceil() as usize).max(1);
-        self.seq_cursor_frame = 0;
-        self.seq_event_idx = 0;
-        self.seq_playing = false;
-        self.clear_telemetry_notes();
-        self.engine.all_notes_off();
+        let dur = song.duration_secs as f32;
+        self.song = Some(song);
+        self.patches = patches;
+        self.last_error.clear();
+        if self.rewind_song() {
+            dur
+        } else {
+            -1.0
+        }
+    }
 
-        // Prime initial program changes at t == 0.0 for immediate UI display
-        for ev in &song.events {
-            if ev.time_sec > 0.0001 {
-                break;
-            }
-            match ev.event {
-                MidiEvent::ProgramChange { channel, program } => {
-                    self.channel_programs[(channel & 0x0F) as usize] = program & 0x7F;
-                    self.engine.program_change(channel, program);
-                }
-                MidiEvent::ControlChange {
-                    channel,
-                    cc: 0,
-                    value,
-                } => {
-                    self.channel_banks[(channel & 0x0F) as usize] = value & 0x7F;
-                    self.engine.control_change(channel, 0, value);
-                }
-                _ => {}
+    /// Reconstruct the score's initial channel state, independent of the last song,
+    /// the position from which we jumped, or any changes made during live audition.
+    /// Engine reset retains the global master gain and effects mix.
+    fn rewind_song(&mut self) -> bool {
+        self.reset();
+        if let Err(err) = patch::install(&mut self.engine, &self.patches) {
+            self.last_error = err.into_bytes();
+            return false;
+        }
+        for (ch, patch) in self.patches.iter().enumerate() {
+            if let Some(patch) = patch {
+                self.channel_programs[ch] = patch.program;
+                self.channel_banks[ch] = patch.bank;
             }
         }
 
-        let dur = song.duration_secs as f32;
-        self.song = Some(song);
-        self.last_error.clear();
-        dur
+        // Prime unmodified channels for the UI without sounding notes. Session::into_playback
+        // removes initial bank/program events that would otherwise clear custom patches.
+        if let Some(song) = &self.song {
+            for ev in song.events.iter().take_while(|ev| ev.time_sec == 0.0) {
+                match ev.event {
+                    MidiEvent::ProgramChange { channel, program } => {
+                        self.channel_programs[(channel & 0x0F) as usize] = program;
+                        self.engine.program_change(channel, program);
+                    }
+                    MidiEvent::ControlChange {
+                        channel,
+                        cc: 0,
+                        value,
+                    } => {
+                        self.channel_banks[(channel & 0x0F) as usize] = value;
+                        self.engine.control_change(channel, 0, value);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        true
     }
 
     fn decay_gates(&mut self, frames: usize) {
@@ -314,38 +346,25 @@ impl WasmStudio {
             0.0
         };
         let target_frame = (clamped_sec * sr).round() as usize;
-        self.engine.all_notes_off();
-        self.active_notes_bitmap = [0; 2];
-        self.channel_gate_frames = [0; 16];
+        let playing = self.seq_playing;
+        if !self.rewind_song() {
+            return;
+        }
+        self.seq_playing = playing;
 
-        let mut idx = 0usize;
-        while idx < song.events.len() {
-            let ev_frame = (song.events[idx].time_sec.max(0.0) * sr).round() as usize;
-            if ev_frame < target_frame {
-                // Apply non-note state changes (ProgramChange, ControlChange, PitchBend) up to seek target
-                match song.events[idx].event {
-                    MidiEvent::ProgramChange { channel, program } => {
-                        self.channel_programs[(channel & 0x0F) as usize] = program & 0x7F;
-                        self.engine.program_change(channel, program);
-                    }
-                    MidiEvent::ControlChange { channel, cc, value } => {
-                        if cc == 0 {
-                            self.channel_banks[(channel & 0x0F) as usize] = value & 0x7F;
-                        }
-                        self.engine.control_change(channel, cc, value);
-                    }
-                    MidiEvent::PitchBend {
-                        channel,
-                        value_14bit,
-                    } => {
-                        self.engine.pitch_bend(channel, value_14bit);
-                    }
-                    _ => {}
-                }
-                idx += 1;
-            } else {
+        // Replay controller/program history, without sounding past notes on a scrub.
+        let mut idx = 0;
+        while let Some(ev) = self.song.as_ref().and_then(|s| s.events.get(idx)) {
+            if (ev.time_sec.max(0.0) * sr).round() as usize >= target_frame {
                 break;
             }
+            if !matches!(
+                ev.event,
+                MidiEvent::NoteOn { .. } | MidiEvent::NoteOff { .. }
+            ) {
+                self.apply_midi_event(&ev.event.clone());
+            }
+            idx += 1;
         }
         self.seq_cursor_frame = target_frame.min(self.seq_total_frames);
         self.seq_event_idx = idx;
@@ -527,7 +546,7 @@ pub unsafe extern "C" fn sh_load_demo(ptr: *mut WasmStudio, demo_index: u32) -> 
         return -1.0;
     };
     match parse_demo(demo.id) {
-        Some(song) => studio.set_loaded_song(song),
+        Some(song) => studio.set_loaded_song(song, [None; 16]),
         None => {
             studio.last_error = b"failed to parse built-in demo".to_vec();
             -1.0
@@ -535,7 +554,7 @@ pub unsafe extern "C" fn sh_load_demo(ptr: *mut WasmStudio, demo_index: u32) -> 
     }
 }
 
-/// Parses and loads a UTF-8 `.shs` text score from WASM memory into the sequencer.
+/// Parses and loads a UTF-8 `.shs` score or `.shp` session from WASM memory.
 /// Returns duration in seconds on success, or `-1.0` on parse error (inspect via `sh_last_error_*`).
 ///
 /// # Safety
@@ -561,8 +580,13 @@ pub unsafe extern "C" fn sh_load_score(
             return -1.0;
         }
     };
-    match parse_score(text) {
-        Ok(song) => studio.set_loaded_song(song),
+    let parsed = if is_session(text) {
+        parse_session(text).map(|session| session.into_playback())
+    } else {
+        parse_score(text).map(|song| (song, [None; 16]))
+    };
+    match parsed {
+        Ok((song, patches)) => studio.set_loaded_song(song, patches),
         Err(e) => {
             studio.last_error = e.to_string().into_bytes();
             -1.0
@@ -590,7 +614,7 @@ pub unsafe extern "C" fn sh_load_smf(
     }
     let raw = slice::from_raw_parts(bytes_ptr, bytes_len);
     match parse_smf(raw) {
-        Ok(song) => studio.set_loaded_song(song),
+        Ok(song) => studio.set_loaded_song(song, [None; 16]),
         Err(e) => {
             studio.last_error = e.to_string().into_bytes();
             -1.0
@@ -626,9 +650,10 @@ pub unsafe extern "C" fn sh_last_error_len(ptr: *const WasmStudio) -> usize {
 pub unsafe extern "C" fn sh_seq_play(ptr: *mut WasmStudio) {
     if let Some(studio) = ptr.as_mut() {
         if studio.song.is_some() {
-            if studio.seq_cursor_frame >= studio.seq_total_frames {
-                studio.seq_cursor_frame = 0;
-                studio.seq_event_idx = 0;
+            let restart =
+                studio.seq_cursor_frame == 0 || studio.seq_cursor_frame >= studio.seq_total_frames;
+            if restart && !studio.seq_playing && !studio.rewind_song() {
+                return;
             }
             studio.seq_playing = true;
         }
@@ -769,7 +794,8 @@ pub unsafe extern "C" fn sh_channel_last_note(ptr: *const WasmStudio, ch: u8) ->
 }
 
 /// Renders the currently loaded song offline into an internal 16-bit PCM WAV buffer.
-/// Returns the byte length of the WAV file (0 if no song is loaded).
+/// Returns the byte length, or zero with `sh_last_error_*` on failure.
+/// Scores exceeding the five-minute in-memory budget are never silently trimmed.
 ///
 /// # Safety
 /// `ptr` must be a valid pointer from `sh_engine_new`.
@@ -778,29 +804,47 @@ pub unsafe extern "C" fn sh_render_song_wav(ptr: *mut WasmStudio, normalize: u32
     let Some(studio) = ptr.as_mut() else {
         return 0;
     };
+    studio.wav_buffer.clear();
     let Some(ref song) = studio.song else {
+        studio.last_error = b"No song loaded".to_vec();
         return 0;
     };
+    if song.duration_secs + TAIL_SECONDS > MAX_WAV_SECONDS {
+        studio.last_error = b"Web WAV export exceeds 300 s including effect tails. Use the native CLI for longer scores.".to_vec();
+        return 0;
+    }
     let sr = studio.engine.sample_rate();
     let mut offline = SoundHallEngine::with_polyphony(sr, studio.engine.max_voices());
     offline.set_master_gain(studio.engine.master_gain());
     offline.set_reverb_mix(studio.engine.reverb_mix());
     offline.set_chorus_mix(studio.engine.chorus_mix());
+    if let Err(err) = patch::install(&mut offline, &studio.patches) {
+        studio.last_error = err.into_bytes();
+        return 0;
+    }
 
-    let samples = MidiSequencer::render_to_buffer_with_max_secs(song, &mut offline, 1.6, 300.0);
-    studio.wav_buffer.clear();
-    if write_wav_i16(
+    let samples = MidiSequencer::render_to_buffer_with_max_secs(
+        song,
+        &mut offline,
+        TAIL_SECONDS,
+        MAX_WAV_SECONDS,
+    );
+    match write_wav_i16(
         &mut studio.wav_buffer,
         sr.round() as u32,
         2,
         &samples,
         normalize != 0,
-    )
-    .is_ok()
-    {
-        studio.wav_buffer.len()
-    } else {
-        0
+    ) {
+        Ok(()) => {
+            studio.last_error.clear();
+            studio.wav_buffer.len()
+        }
+        Err(err) => {
+            studio.last_error = err.to_string().into_bytes();
+            studio.wav_buffer.clear();
+            0
+        }
     }
 }
 
@@ -1000,6 +1044,49 @@ mod tests {
             assert_eq!(sh_active_voices(engine), 0);
             sh_engine_free(engine);
             sh_engine_free(core::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn session_patch_survives_transport_and_export_but_does_not_follow_the_next_song() {
+        let score = b"session 1\ntempo 0 120\ntrack glass 0 0:5\npatch gain=0\nnote 0 1 C4 100\nnote 1 1 E4 90";
+        let studio = sh_engine_new(16_000.0, 16);
+        unsafe {
+            sh_set_master_gain(studio, 0.65);
+            sh_set_reverb_mix(studio, 0.12);
+            sh_set_chorus_mix(studio, 0.31);
+            assert_eq!(sh_load_score(studio, score.as_ptr(), score.len()), 1.0);
+            assert_eq!(sh_channel_program(studio, 0), 5);
+            sh_seq_play(studio);
+            let mut buf = [0.0; 1024];
+            sh_render_stereo(studio, buf.as_mut_ptr(), 512);
+            assert_eq!(sh_active_voices(studio), 1);
+            assert!(buf.iter().all(|&v| v == 0.0));
+
+            sh_program_change(studio, 0, 81);
+            sh_seq_seek(studio, 0.5);
+            assert_eq!(sh_seq_is_playing(studio), 1);
+            assert_eq!(sh_channel_program(studio, 0), 5);
+            sh_render_stereo(studio, buf.as_mut_ptr(), 512);
+            assert!(buf.iter().all(|&v| v == 0.0));
+            sh_reset(studio);
+            sh_seq_play(studio);
+            assert_eq!((*studio).engine.channel_patch(0).unwrap().gain, 0.0);
+            assert_eq!((*studio).engine.master_gain(), 0.65);
+            assert_eq!((*studio).engine.reverb_mix(), 0.12);
+            assert_eq!((*studio).engine.chorus_mix(), 0.31);
+
+            sh_program_change(studio, 0, 0);
+            let len = sh_render_song_wav(studio, 0);
+            assert!(len > 44);
+            let wav = slice::from_raw_parts(sh_wav_ptr(studio), len);
+            assert!(wav[44..].iter().all(|&byte| byte == 0));
+
+            let ordinary = b"tempo 120\no4 c4";
+            assert!(sh_load_score(studio, ordinary.as_ptr(), ordinary.len()) > 0.0);
+            assert_eq!(sh_channel_program(studio, 0), 0);
+            assert!((*studio).engine.channel_patch(0).unwrap().gain > 0.0);
+            sh_engine_free(studio);
         }
     }
 

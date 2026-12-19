@@ -3,11 +3,13 @@
 //! Lightweight, zero-dependency, zero-sample physical modeling & hybrid General MIDI
 //! synthesis engine in pure Rust.
 
+pub mod analysis;
 pub mod dsp;
 pub mod midi;
 pub mod piano;
 pub mod presets;
 pub mod score;
+pub mod session;
 pub mod synth;
 pub mod wav;
 

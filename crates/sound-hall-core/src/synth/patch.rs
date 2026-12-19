@@ -322,7 +322,7 @@ impl SynthEngineKind {
             SynthEngineKind::ModalPercussion(_) => "ModalPercussion (2-Pole Modal Bank)",
             SynthEngineKind::Fm4Op(_) => "Fm4Op (4-Operator Phase Modulation)",
             SynthEngineKind::AdditiveOrgan(_) => "AdditiveOrgan (9-Drawbar + Rotary)",
-            SynthEngineKind::FormantSubtractive(_) => "FormantSubtractive (PolyBLEP + ZDF SVF)",
+            SynthEngineKind::FormantSubtractive(_) => "FormantSubtractive (BLEP/BLAMP + ZDF SVF)",
         }
     }
 }

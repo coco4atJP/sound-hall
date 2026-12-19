@@ -170,6 +170,7 @@
               <button type="button" class="toolbar-btn demo-btn" data-demo="6">雅楽 (和楽器バンク)</button>
               <button type="button" class="toolbar-btn demo-btn" data-demo="3">ネオン・ホライズン (Synth)</button>
               <button type="button" class="toolbar-btn demo-btn" data-demo="4">GM 楽器ツアー</button>
+              <button type="button" class="toolbar-btn demo-btn" data-demo="7">水紋 (Session)</button>
             </div>
           </div>
 
@@ -187,8 +188,8 @@
 
             <div class="file-actions">
               <label for="file-import" class="toolbar-btn file-label">
-                📂 .mid / .shs 読込
-                <input type="file" id="file-import" accept=".mid,.midi,.shs,.txt" hidden>
+                📂 .mid / .shs / .shp 読込
+                <input type="file" id="file-import" accept=".mid,.midi,.shs,.shp,.txt" hidden>
               </label>
               <button type="button" id="btn-export-wav" class="toolbar-btn btn-export">
                 ⬇ WAV 書き出し
@@ -206,10 +207,10 @@
           <div id="channel-matrix" class="channel-matrix-grid"></div>
         </div>
 
-        <!-- Live .shs Score Editor -->
+        <!-- Live Score and Session Editor -->
         <div class="score-editor-card">
           <div class="card-header">
-            <h2>SoundHall Score (<code>.shs</code>) Live Editor</h2>
+            <h2>Live Editor (<code>.shs</code> / <code>.shp</code>)</h2>
             <div class="header-actions">
               <span id="score-status" class="score-status-ok">Ready</span>
               <button type="button" id="btn-apply-score" class="toolbar-btn btn-accent">

@@ -9,6 +9,8 @@ pub struct ChannelState {
     pub pan: f32,
     pub expression: f32,
     pub mod_wheel: f32,
+    /// CC 74 brightness ratio. 64 leaves the authored timbre unchanged.
+    pub timbre: f32,
     pub sustain: bool,
     pub reverb_send: f32,
     pub chorus_send: f32,
@@ -32,6 +34,7 @@ impl ChannelState {
             pan: 0.5,
             expression: 1.0,
             mod_wheel: 0.0,
+            timbre: 1.0,
             sustain: false,
             reverb_send: 0.28,
             chorus_send: 0.0,
@@ -48,6 +51,7 @@ impl ChannelState {
         self.pan = 0.5;
         self.expression = 1.0;
         self.mod_wheel = 0.0;
+        self.timbre = 1.0;
         self.sustain = false;
         self.pitch_bend = 0.0;
         self.pitch_bend_range = 2.0;
@@ -97,6 +101,11 @@ impl ChannelState {
                 if changed {
                     return Some(next);
                 }
+            }
+            74 => {
+                // Four octaves each side of neutral, inclusive of both endpoints.
+                let offset = f32::from(value.min(127)) - 64.0;
+                self.timbre = (offset / if offset < 0.0 { 16.0 } else { 15.75 }).exp2();
             }
             91 => self.reverb_send = norm,
             93 => self.chorus_send = norm,

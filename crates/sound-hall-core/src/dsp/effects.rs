@@ -96,6 +96,8 @@ impl StereoChorus {
     pub fn reset(&mut self) {
         self.left_delay.clear();
         self.right_delay.clear();
+        self.lfo_a = QuadLfo::new(0.43, 0.0, self.sr);
+        self.lfo_b = QuadLfo::new(0.71, 0.37, self.sr);
     }
 
     #[inline]

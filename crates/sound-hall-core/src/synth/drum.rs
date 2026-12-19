@@ -449,8 +449,8 @@ impl DrumVoice {
                 bell_mix,
             } => {
                 let mut metal = 0.0_f32;
-                for i in 0..METALLIC_PARTIALS {
-                    let hz = base_hz * METALLIC_PARTIAL_TABLE[i].ratio;
+                for (i, partial) in METALLIC_PARTIAL_TABLE.iter().enumerate() {
+                    let hz = base_hz * partial.ratio;
                     if hz < 0.46 * sr {
                         metal += self.oscs[i]
                             .next_sample(Waveform::Square, PolyBlepOsc::dt(hz, sr))

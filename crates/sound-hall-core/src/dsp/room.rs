@@ -792,15 +792,15 @@ fn build_modes(spec: &RoomSpec, mics: &[([f64; 3], [f64; 3])]) -> Vec<RoomMode> 
                 // carry the same average energy in a diffuse field.
                 let norm = (2.0_f64.powi(count as i32) / vol).sqrt();
                 let mut weights = [[0.0_f64; 2]; 2];
-                for si in 0..2 {
-                    let ps = mode_shape(nx, spec.sources[si][0], lx)
-                        * mode_shape(ny, spec.sources[si][1], ly)
-                        * mode_shape(nz, spec.sources[si][2], lz);
-                    for mi in 0..2 {
-                        let pm = mode_shape(nx, mics[mi].0[0], lx)
-                            * mode_shape(ny, mics[mi].0[1], ly)
-                            * mode_shape(nz, mics[mi].0[2], lz);
-                        weights[si][mi] = norm * ps * pm;
+                for (row, source) in weights.iter_mut().zip(&spec.sources) {
+                    let ps = mode_shape(nx, source[0], lx)
+                        * mode_shape(ny, source[1], ly)
+                        * mode_shape(nz, source[2], lz);
+                    for (weight, (mic, _)) in row.iter_mut().zip(mics) {
+                        let pm = mode_shape(nx, mic[0], lx)
+                            * mode_shape(ny, mic[1], ly)
+                            * mode_shape(nz, mic[2], lz);
+                        *weight = norm * ps * pm;
                     }
                 }
                 let coupling: f64 = weights.iter().flatten().map(|w| w * w).sum();

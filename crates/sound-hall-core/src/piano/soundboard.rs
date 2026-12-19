@@ -117,6 +117,7 @@ impl Soundboard {
         }
         self.dc_l.reset();
         self.dc_r.reset();
+        self.rng = Rng::new(0x000F_EDA1);
         self.noise_left = 0;
         self.lp1 = 0.0;
         self.lp2 = 0.0;

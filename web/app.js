@@ -7,7 +7,7 @@ const GM_PRESETS = [
   [1, "Bright Acoustic Piano", "ブライト・アコースティックピアノ", "Piano", "HammeredString", 28, 6],
   [2, "Electric Grand Piano", "エレクトリック・グランドピアノ", "Piano", "HammeredString", 26, 38],
   [3, "Honky-Tonk Piano", "ホンキートンク・ピアノ", "Piano", "HammeredString", 24, 12],
-  [4, "Electric Piano 1", "エレクトリックピアノ1 (ローズ)", "Piano", "Fm4Op", 28, 42],
+  [4, "Electric Piano 1", "エレクトリックピアノ1 (ローズ)", "Piano", "ModalPercussion", 28, 42],
   [5, "Electric Piano 2", "エレクトリックピアノ2 (FM)", "Piano", "Fm4Op", 32, 48],
   [6, "Harpsichord", "ハープシコード (チェンバロ)", "Piano", "PluckedString", 30, 0],
   [7, "Clavinet", "クラビネット", "Piano", "PluckedString", 15, 8],
@@ -71,7 +71,7 @@ const GM_PRESETS = [
   [58, "Tuba", "チューバ", "Brass", "WindBore", 28, 0],
   [59, "Muted Trumpet", "ミュート・トランペット", "Brass", "WindBore", 26, 0],
   [60, "French Horn", "フレンチ・ホルン", "Brass", "WindBore", 40, 10],
-  [61, "Brass Section", "ブラス・セクション", "Brass", "FormantSubtractive", 34, 24],
+  [61, "Brass Section", "ブラス・セクション", "Brass", "WindBore", 34, 24],
   [62, "Synth Brass 1", "シンセブラス1", "Brass", "FormantSubtractive", 28, 35],
   [63, "Synth Brass 2", "シンセブラス2", "Brass", "FormantSubtractive", 28, 42],
   // 64-71 Reed
@@ -228,7 +228,7 @@ const JAZZ_PRESETS = [
   [13, "Cup Mute Trumpet", "カップ・ミュート・トランペット", "Brass", "WindBore", 28, 0, 72],
   [14, "Plunger Mute Trombone", "プランジャー・ミュート・トロンボーン", "Brass", "WindBore", 28, 0, 56],
   [15, "Valve Trombone", "バルブ・トロンボーン", "Brass", "WindBore", 26, 0, 56],
-  [16, "Big Band Brass Section", "ビッグバンド・ブラスセクション", "Brass", "FormantSubtractive", 30, 20, 62],
+  [16, "Big Band Brass Section", "ビッグバンド・ブラスセクション", "Brass", "WindBore", 30, 20, 62],
   [17, "Subtone Tenor Sax", "サブトーン・テナーサックス", "Reed", "WindBore", 36, 6, 60],
   [18, "Bebop Alto Sax", "ビバップ・アルトサックス", "Reed", "WindBore", 26, 4, 65],
   [19, "Jazz Clarinet", "ジャズ・クラリネット", "Reed", "WindBore", 30, 4, 70],
@@ -319,7 +319,7 @@ const GM_DRUMS = [
   [81, "Open Triangle", "オープン・トライアングル", "Choke G4"],
 ];
 
-const DEMO_SCORES = [
+export const DEMO_SCORES = [
   // 0: Orchestra
   `# Symphonic Dawn (交響的夜明け)
 tempo 104
@@ -535,6 +535,33 @@ o4 l16 q5 v62
 track Taiko ch=5 program=長胴太鼓 vol=96 pan=64 rev=60
 o2 l4 q6 v100
 r1 | r1 | r1 | v70 g4 r4 v112 g2 | r1 | r1 | r1 | v70 g4 r4 v116 g2`,
+  // 7: Session. A shared motif, passed from mallets to a custom FM voice.
+  `session 1
+tempo 0 101
+clip ripple 4
+note 0 0.46 A4 90
+note 0.5 0.38 C5 76
+note 1 0.96 G5 87
+note 2.25 0.65 E5 73
+note 3 0.73 C5 68
+
+track Mallets 0 0:12 volume=95 pan=41 reverb=47
+patch mallet_hardness=0.6 strike_position=0.32
+play ripple 0
+play ripple 8 transpose=-5 velocity=0.85
+
+track Glass 1 0:5 volume=96 pan=83 reverb=52 chorus=32
+patch op2.ratio=3.01 op2.level=1.4 op2.decay=0.39 release=0.54
+play ripple 4 transpose=-2
+play ripple 12 transpose=-5 velocity=0.92
+curve expression 0=92 5=122 8=93 13=115 16=72
+
+track Keys 2 0:0 volume=88 pan=63 reverb=35
+note 0 3.8 F2,C3,A3,E4,G4 78
+note 4 3.8 E2,C3,G3,D4,G4 74
+note 8 3.8 D2,A2,F3,C4,E4 73
+note 12 1.83 Bb1,F2,A3,C4,D4 75
+note 14 2 F2,C3,A3,C4,F4 66`,
 ];
 
 const WAGAKKI_FAMILY = "和楽器";
@@ -699,6 +726,8 @@ export class SoundHallStudioApp {
       syncSliderCss(s);
     }
     this.elScoreTextarea.value = DEMO_SCORES[0];
+    this.scoreDirty = false;
+    this.elScoreTextarea.addEventListener("input", () => { this.scoreDirty = true; });
   }
 
   async createSynth(sampleRate) {
@@ -729,7 +758,10 @@ export class SoundHallStudioApp {
       offlineSynth = await this.createSynth(44100);
       // The live synth (or another completed preload) may have won the race.
       if (this.synth || this.audioCtx) return;
-      offlineSynth.loadDemo(0);
+      offlineSynth.setMasterGain(Number(this.sliderVolume.value) / 100);
+      offlineSynth.setReverbMix(Number(this.sliderReverb.value) / 100);
+      offlineSynth.setChorusMix(Number(this.sliderChorus.value) / 100);
+      offlineSynth.loadScore(this.elScoreTextarea.value);
       this.synth = offlineSynth;
       offlineSynth = null;
       this.updateTimelineReadout();
@@ -1275,9 +1307,13 @@ export class SoundHallStudioApp {
         await this.ensureAudioStarted();
         const dur = this.synth.loadScore(DEMO_SCORES[idx]);
         if (dur >= 0) {
+          this.scoreDirty = false;
           this.setScoreStatus(true, `Loaded demo (${dur.toFixed(1)}s)`);
           this.synth.seqPlay();
           this.updatePlayButtonLabel(true);
+        } else {
+          this.scoreDirty = true;
+          this.setScoreStatus(false, this.synth.lastError());
         }
       });
     }
@@ -1289,9 +1325,7 @@ export class SoundHallStudioApp {
         this.synth.seqPause();
         this.updatePlayButtonLabel(false);
       } else {
-        if (this.synth.seqDurationSec() <= 0.01) {
-          this.applyScoreFromEditor(false);
-        }
+        if (!this.ensureCurrentScore()) return;
         this.synth.seqPlay();
         this.updatePlayButtonLabel(true);
       }
@@ -1337,7 +1371,7 @@ export class SoundHallStudioApp {
       this.applyScoreFromEditor(true);
     });
 
-    // File Import (.mid / .shs)
+    // File Import (.mid / .shs / .shp)
     this.inputFileImport.addEventListener("change", async (ev) => {
       const file = ev.target.files?.[0];
       if (!file) return;
@@ -1345,7 +1379,7 @@ export class SoundHallStudioApp {
       this.inputFileImport.value = "";
     });
 
-    // Drag-and-drop .mid / .shs onto window
+    // Drag-and-drop .mid / .shs / .shp onto window
     window.addEventListener("dragover", (ev) => ev.preventDefault());
     window.addEventListener("drop", async (ev) => {
       ev.preventDefault();
@@ -1357,10 +1391,7 @@ export class SoundHallStudioApp {
     this.elBtnExportWav.addEventListener("click", async () => {
       if (this.elBtnExportWav.disabled) return;
       if (!this.synth) await this.preloadWasm();
-      if (!this.synth) return;
-      if (this.synth.seqDurationSec() <= 0.01) {
-        this.synth.loadScore(this.elScoreTextarea.value);
-      }
+      if (!this.ensureCurrentScore()) return;
       const prevText = this.elBtnExportWav.textContent;
       this.elBtnExportWav.disabled = true;
       this.elBtnExportWav.textContent = "⏳ Rendering WAV...";
@@ -1368,7 +1399,7 @@ export class SoundHallStudioApp {
         try {
           const wavBytes = this.synth.exportSongWav(true);
           if (!wavBytes) {
-            this.setScoreStatus(false, "WAV export failed");
+            this.setScoreStatus(false, this.synth.lastError() || "WAV export failed");
             return;
           }
           const blob = new Blob([wavBytes], { type: "audio/wav" });
@@ -1474,20 +1505,31 @@ export class SoundHallStudioApp {
     });
   }
 
+  // Never silently play/export a previous take after a failed edit. A MIDI
+  // import remains current until the user actually changes the text.
+  ensureCurrentScore() {
+    if (!this.synth) return false;
+    if (!this.scoreDirty && this.synth.seqDurationSec() > 0) return true;
+    return this.applyScoreFromEditor(false);
+  }
+
   applyScoreFromEditor(autoPlay = true) {
-    if (!this.synth) return;
+    if (!this.synth) return false;
     const text = this.elScoreTextarea.value;
     const dur = this.synth.loadScore(text);
     if (dur < 0) {
+      this.scoreDirty = true;
       this.setScoreStatus(false, this.synth.lastError() || "Score parse error");
-      return;
+      return false;
     }
+    this.scoreDirty = false;
     this.setScoreStatus(true, `Compiled OK (${dur.toFixed(1)}s)`);
     if (autoPlay) {
       this.synth.seqPlay();
       this.updatePlayButtonLabel(true);
     }
     this.updateTimelineReadout();
+    return true;
   }
 
   async importFile(file) {
@@ -1500,6 +1542,7 @@ export class SoundHallStudioApp {
         this.setScoreStatus(false, `MIDI Error: ${this.synth.lastError()}`);
         return;
       }
+      this.scoreDirty = false;
       this.setScoreStatus(true, `Loaded MIDI: ${file.name} (${dur.toFixed(1)}s)`);
       this.synth.seqPlay();
       this.updatePlayButtonLabel(true);

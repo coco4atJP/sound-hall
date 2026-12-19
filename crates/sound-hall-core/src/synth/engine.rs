@@ -9,7 +9,9 @@ use crate::piano::{Soundboard, SympatheticStrings};
 use crate::presets::{get_bank_preset, get_drum_patch};
 
 use super::channel::ChannelState;
+use super::design::validate_patch;
 use super::drum::DrumVoice;
+use super::patch::PresetMetadata;
 use super::voice::Voice;
 
 const SQRT2: f32 = core::f32::consts::SQRT_2;
@@ -70,6 +72,7 @@ const BOARD_GAIN: f32 = 1.0;
 /// A channel's instrument body: the radiation field its strings drive (see `dsp::radiator`).
 struct ChannelBody {
     kind: BodyKind,
+    input: (f32, f32),
     conv: StereoConvolver,
     /// Light saturation/compression of the radiated body output.
     color: BodyColor,
@@ -96,6 +99,7 @@ impl ChannelBody {
         let (l, r) = &irs[0];
         Self {
             kind,
+            input: (0.0, 0.0),
             conv: StereoConvolver::new(l, r),
             color: BodyColor::new(kind),
             active: 0,
@@ -109,7 +113,8 @@ impl ChannelBody {
     }
 
     #[inline]
-    fn process(&mut self, xl: f32, xr: f32) -> (f32, f32) {
+    fn process(&mut self) -> (f32, f32) {
+        let (xl, xr) = std::mem::take(&mut self.input);
         self.lp_l += self.lp_k * (xl - self.lp_l);
         self.lp_r += self.lp_k * (xr - self.lp_r);
         let (wl, wr) = self.conv.process(xl, xr);
@@ -117,15 +122,15 @@ impl ChannelBody {
     }
 }
 
-/// Smoothed per-channel output gains (pan law × volume × expression).
+/// Smoothed output gains (pan law × volume × expression) and timbre.
 #[derive(Clone, Copy, Debug)]
 struct ChannelMix {
     gain_l: f32,
     gain_r: f32,
-    level: f32,
+    timbre: f32,
+    target_timbre: f32,
     target_l: f32,
     target_r: f32,
-    target_level: f32,
 }
 
 impl ChannelMix {
@@ -133,31 +138,30 @@ impl ChannelMix {
         let mut m = Self {
             gain_l: 0.0,
             gain_r: 0.0,
-            level: 0.0,
+            timbre: ch.timbre,
+            target_timbre: ch.timbre,
             target_l: 0.0,
             target_r: 0.0,
-            target_level: 0.0,
         };
         m.retarget(ch);
         m.gain_l = m.target_l;
         m.gain_r = m.target_r;
-        m.level = m.target_level;
         m
     }
 
     fn retarget(&mut self, ch: &ChannelState) {
         let (pan_l, pan_r) = equal_power_pan(ch.pan);
+        self.target_timbre = ch.timbre;
         let level = ch.level();
         self.target_l = pan_l * SQRT2 * level;
         self.target_r = pan_r * SQRT2 * level;
-        self.target_level = level;
     }
 
     #[inline]
     fn tick(&mut self, k: f32) {
+        self.timbre += (self.target_timbre - self.timbre) * k;
         self.gain_l += (self.target_l - self.gain_l) * k;
         self.gain_r += (self.target_r - self.gain_r) * k;
-        self.level += (self.target_level - self.level) * k;
     }
 }
 
@@ -166,6 +170,11 @@ pub struct SoundHallEngine {
     sample_rate: f32,
     max_voices: usize,
     channels: [ChannelState; 16],
+    patches: [Option<PresetMetadata>; 16],
+    // A re-strike must not resurrect the previous version of an edited piano.
+    patch_age: [u64; 16],
+    explicit_reverb: [bool; 16],
+    explicit_chorus: [bool; 16],
     mix: [ChannelMix; 16],
     smooth_k: f32,
     voices: Vec<Voice>,
@@ -183,8 +192,8 @@ pub struct SoundHallEngine {
     /// Left/right shares of the board's drive (signal-weighted pan of its voices).
     board_pan_l: f32,
     board_pan_r: f32,
-    /// Per-channel instrument bodies (created when a bodied instrument first plays).
-    bodies: [Option<ChannelBody>; 16],
+    /// A program change can leave the previous body's strings and tail sounding.
+    bodies: [Vec<ChannelBody>; 16],
     /// Whether any channel playing an acoustic piano has its sustain pedal down.
     piano_pedal: bool,
     hpf_l: SvfFilter,
@@ -225,6 +234,10 @@ impl SoundHallEngine {
             sample_rate: sr,
             max_voices,
             channels,
+            patches: [None; 16],
+            patch_age: [0; 16],
+            explicit_reverb: [false; 16],
+            explicit_chorus: [false; 16],
             mix,
             smooth_k: 1.0 - (-1.0 / (CHANNEL_SMOOTH_SEC * sr)).exp(),
             voices: Vec::with_capacity(max_voices),
@@ -238,7 +251,7 @@ impl SoundHallEngine {
             board_cho: 0.0,
             board_pan_l: 0.5,
             board_pan_r: 0.5,
-            bodies: core::array::from_fn(|_| None),
+            bodies: core::array::from_fn(|_| Vec::new()),
             piano_pedal: false,
             hpf_l: SvfFilter::new(),
             hpf_r: SvfFilter::new(),
@@ -364,6 +377,46 @@ impl SoundHallEngine {
         &self.channels[(channel & 0x0F) as usize]
     }
 
+    /// Patch for the next melodic note. Channel 9 is reserved for percussion.
+    pub fn channel_patch(&self, channel: u8) -> Option<&PresetMetadata> {
+        let i = channel as usize;
+        let ch = self.channels.get(i)?;
+        if ch.is_drum {
+            return None;
+        }
+        Some(
+            self.patches[i]
+                .as_ref()
+                .unwrap_or_else(|| get_bank_preset(ch.bank_msb, ch.program)),
+        )
+    }
+
+    /// Install an independent copy for subsequent notes. Sounding notes keep
+    /// their original voice parameters. A program change or reset removes the
+    /// override. On error both the override and the MIDI state stay unchanged.
+    pub fn set_patch(&mut self, channel: u8, patch: PresetMetadata) -> Result<(), String> {
+        let i = channel as usize;
+        if i >= self.channels.len() || self.channels[i].is_drum {
+            return Err(format!(
+                "patch requires a melodic channel (0..=15 except 9), got {channel}"
+            ));
+        }
+        validate_patch(&patch)?;
+        self.channels[i].bank_msb = patch.bank;
+        self.channels[i].program = patch.program;
+        self.patches[i] = Some(patch);
+        self.patch_age[i] = self.age_counter;
+        Ok(())
+    }
+
+    /// Return to the bank and program selected on this channel.
+    pub fn clear_patch(&mut self, channel: u8) {
+        let i = channel as usize;
+        if i < self.patches.len() && self.patches[i].take().is_some() {
+            self.patch_age[i] = self.age_counter;
+        }
+    }
+
     pub fn active_voice_count(&self) -> usize {
         self.voices.iter().filter(|v| !v.is_finished()).count()
             + self.drums.iter().filter(|d| !d.is_finished()).count()
@@ -381,7 +434,7 @@ impl SoundHallEngine {
         self.age_counter = self.age_counter.wrapping_add(1);
         let age = self.age_counter;
 
-        if self.channels[ch_idx].is_drum {
+        let Some(preset) = self.channel_patch(ch_idx as u8).copied() else {
             let patch = get_drum_patch(note);
             if patch.choke_group != 0 {
                 for d in &mut self.drums {
@@ -394,11 +447,6 @@ impl SoundHallEngine {
             self.drums
                 .push(DrumVoice::new(patch, velocity, self.sample_rate, age));
             return;
-        }
-
-        let (ch_bank, ch_program, ch_reverb, ch_chorus) = {
-            let ch = &self.channels[ch_idx];
-            (ch.bank_msb, ch.program, ch.reverb_send, ch.chorus_send)
         };
 
         // Same (channel, note) again: a piano hammer re-strikes its still-ringing strings
@@ -407,10 +455,13 @@ impl SoundHallEngine {
         let mut restruck = false;
         for v in &mut self.voices {
             if v.channel == ch_idx as u8 && v.note == note && !v.is_finished() && !v.stealing {
-                if v.is_piano() && v.bank == ch_bank && v.program == ch_program && !restruck {
+                if v.is_piano()
+                    && v.bank == preset.bank
+                    && v.program == preset.program
+                    && v.age > self.patch_age[ch_idx]
+                    && !restruck
+                {
                     v.age = age;
-                    v.reverb_send = ch_reverb;
-                    v.chorus_send = ch_chorus;
                     v.restrike(velocity);
                     restruck = true;
                 } else {
@@ -425,27 +476,42 @@ impl SoundHallEngine {
         self.ensure_voice_headroom();
 
         let ch = &self.channels[ch_idx];
-        let preset = get_bank_preset(ch.bank_msb, ch.program);
-        let voice = Voice::new(
+        let mut voice = Voice::new(
             ch_idx as u8,
             note,
             velocity,
-            preset,
+            &preset,
             self.sample_rate,
             age,
             ch.reverb_send,
             ch.chorus_send,
         );
+        if self.explicit_reverb[ch_idx] {
+            voice.reverb_send = ch.reverb_send;
+        }
+        if self.explicit_chorus[ch_idx] {
+            voice.chorus_send = ch.chorus_send;
+        }
+        // Share exactly the resolution used by BodyKind::spec and its IR cache.
+        if let Some(BodyKind::Bowed(scale)) = &mut voice.body {
+            *scale = (*scale * 100.0).round() / 100.0;
+        }
         if let Some(kind) = voice.body {
-            let sr = self.sample_rate;
-            let body = &mut self.bodies[ch_idx];
-            if body.as_ref().is_none_or(|b| b.kind != kind) {
-                *body = Some(ChannelBody::new(kind, sr));
-            }
-            if let Some(b) = body {
-                b.rev = voice.reverb_send;
-                b.cho = voice.chorus_send;
-            }
+            let bodies = &mut self.bodies[ch_idx];
+            // Keep the common single-body path cached, but never replace the
+            // convolver of a ringing instrument with a different one.
+            bodies.retain(|b| b.kind == kind || b.active > 0);
+            let slot = bodies
+                .iter()
+                .position(|b| b.kind == kind)
+                .unwrap_or_else(|| {
+                    bodies.push(ChannelBody::new(kind, self.sample_rate));
+                    bodies.len() - 1
+                });
+            let body = &mut bodies[slot];
+            body.active = body.tail;
+            body.rev = voice.reverb_send;
+            body.cho = voice.chorus_send;
         }
         self.voices.push(voice);
     }
@@ -471,6 +537,7 @@ impl SoundHallEngine {
 
     pub fn program_change(&mut self, channel: u8, program: u8) {
         let ch_idx = (channel & 0x0F) as usize;
+        self.clear_patch(ch_idx as u8);
         self.channels[ch_idx].program = program & 0x7F;
     }
 
@@ -481,9 +548,28 @@ impl SoundHallEngine {
         self.program_change(channel, program);
     }
 
+    /// Smooth an audible change, but start an idle channel at the requested
+    /// gain and pan. Otherwise a muted track leaks the start of its first note.
+    fn update_mix(&mut self, i: usize) {
+        let audible = if self.channels[i].is_drum {
+            self.drums.iter().any(|d| !d.is_finished())
+        } else {
+            self.voices
+                .iter()
+                .any(|v| v.channel as usize == i && !v.is_finished())
+        };
+        if audible {
+            self.mix[i].retarget(&self.channels[i]);
+        } else {
+            self.mix[i] = ChannelMix::from_state(&self.channels[i]);
+        }
+    }
+
     pub fn control_change(&mut self, channel: u8, cc: u8, value: u8) {
         let ch_idx = (channel & 0x0F) as usize;
         match cc {
+            91 => self.explicit_reverb[ch_idx] = true,
+            93 => self.explicit_chorus[ch_idx] = true,
             120 => {
                 // All Sound Off on channel
                 self.voices.retain(|v| v.channel != ch_idx as u8);
@@ -495,7 +581,7 @@ impl SoundHallEngine {
             121 => {
                 // Reset All Controllers also releases any sustained pedal notes on channel
                 self.channels[ch_idx].reset_controllers();
-                self.mix[ch_idx].retarget(&self.channels[ch_idx]);
+                self.update_mix(ch_idx);
                 for v in &mut self.voices {
                     if v.channel == ch_idx as u8 && v.sustained && !v.is_finished() {
                         v.release();
@@ -517,8 +603,8 @@ impl SoundHallEngine {
         }
 
         let pedal = self.channels[ch_idx].apply_cc(cc, value);
-        if matches!(cc, 7 | 10 | 11) {
-            self.mix[ch_idx].retarget(&self.channels[ch_idx]);
+        if matches!(cc, 7 | 10 | 11 | 74) {
+            self.update_mix(ch_idx);
         }
         if let Some(false) = pedal {
             // Sustain pedal released: release all sustained notes on this channel
@@ -577,6 +663,10 @@ impl SoundHallEngine {
         self.board.reset();
         self.sympathetic.reset();
         self.board_active = 0;
+        self.board_pan_l = 0.5;
+        self.board_pan_r = 0.5;
+        self.board_rev = 0.3;
+        self.board_cho = 0.0;
         for b in self.bodies.iter_mut().flatten() {
             b.conv.reset();
             b.active = 0;
@@ -593,6 +683,12 @@ impl SoundHallEngine {
     /// activity statistics.
     pub fn reset(&mut self) {
         self.all_sound_off();
+        self.age_counter = 1;
+        self.piano_pedal = false;
+        self.patches.fill(None);
+        self.patch_age.fill(0);
+        self.explicit_reverb.fill(false);
+        self.explicit_chorus.fill(false);
         for (i, ch) in self.channels.iter_mut().enumerate() {
             *ch = ChannelState::new(i as u8);
             self.mix[i] = ChannelMix::from_state(ch);
@@ -703,13 +799,26 @@ impl SoundHallEngine {
     /// Sustain pedal and damper state of the piano: which strings are free to ring in
     /// sympathy, and the pedal mechanism's own noise.
     fn update_piano_pedal(&mut self) {
-        let pedal = self.channels.iter().any(|ch| {
-            ch.sustain
-                && !ch.is_drum
-                && get_bank_preset(ch.bank_msb, ch.program).has_string_resonance()
+        let pedal_channel = self.channels.iter().enumerate().find_map(|(i, ch)| {
+            if !ch.sustain || ch.level() == 0.0 {
+                return None;
+            }
+            let preset = self.channel_patch(i as u8)?;
+            (preset.has_string_resonance() && preset.gain > 0.0).then_some(i)
         });
+        let pedal = pedal_channel.is_some();
         if pedal != self.piano_pedal {
             self.piano_pedal = pedal;
+            // A pedal can be the very first excitation. Route it through the
+            // same pan and effects as the notes that follow it.
+            if self.board_active == 0 {
+                if let Some(i) = pedal_channel {
+                    let ch = &self.channels[i];
+                    (self.board_pan_l, self.board_pan_r) = equal_power_pan(ch.pan);
+                    self.board_rev = ch.reverb_send;
+                    self.board_cho = ch.chorus_send;
+                }
+            }
             if self.board_active > 0 || pedal {
                 self.board.pedal(pedal);
                 self.board_active = self.board_active.max(self.board_tail());
@@ -753,8 +862,6 @@ impl SoundHallEngine {
         let mut board_w = 0.0_f32;
         let mut board_rev_w = 0.0_f32;
         let mut board_cho_w = 0.0_f32;
-        let mut body_bus = [(0.0_f32, 0.0_f32); 16];
-        let mut body_hit = 0u16;
 
         for voice in &mut self.voices {
             if voice.is_finished() {
@@ -762,6 +869,15 @@ impl SoundHallEngine {
             }
             let c = voice.channel as usize;
             let ch = &self.channels[c];
+            // Explicit CC 91/93 override preset defaults, including zero. Smooth
+            // automation over held voices without retriggering their envelopes.
+            if self.explicit_reverb[c] {
+                voice.reverb_send += (ch.reverb_send - voice.reverb_send) * k;
+            }
+            if self.explicit_chorus[c] {
+                voice.chorus_send += (ch.chorus_send - voice.chorus_send) * k;
+            }
+            voice.set_timbre(self.mix[c].timbre);
             let (vl, vr) = voice.render_sample(sr, ch.pitch_bend_ratio(), ch.mod_wheel, 1.0);
             let mix = &self.mix[c];
             let mut sl = vl * mix.gain_l;
@@ -790,13 +906,14 @@ impl SoundHallEngine {
                 sl *= 1.0 - send;
                 sr_out *= 1.0 - send;
             }
-            if voice.body_send > 0.0 {
-                // The body radiates: its low end as one coherent volume, the rest through its
-                // dense, irregular mode field, which each microphone hears differently.
+            if let Some(body) = voice
+                .body
+                .and_then(|kind| self.bodies[c].iter_mut().find(|b| b.kind == kind))
+            {
                 let a = voice.body_send;
-                body_bus[c].0 += sl * a;
-                body_bus[c].1 += sr_out * a;
-                body_hit |= 1 << c;
+                body.input.0 += sl * a;
+                body.input.1 += sr_out * a;
+                body.active = body.tail;
                 // Below the crossover the two paths add back up to the original sound.
                 sl *= 1.0 - a;
                 sr_out *= 1.0 - a;
@@ -811,8 +928,14 @@ impl SoundHallEngine {
         }
 
         if board_w > 0.0 {
+            // A fresh board starts at the authored position and sends. Average
+            // subsequent changes over 25 ms to avoid following individual cycles.
+            let k = if self.board_active == 0 {
+                1.0
+            } else {
+                40.0 / sr
+            };
             self.board_active = self.board_tail();
-            let k = 2.0 / sr;
             self.board_rev += (board_rev_w / board_w - self.board_rev) * k;
             self.board_cho += (board_cho_w / board_w - self.board_cho) * k;
             self.board_pan_l += (board_wl / board_w - self.board_pan_l) * k;
@@ -842,34 +965,38 @@ impl SoundHallEngine {
             cho_in_r += br * self.board_cho;
         }
 
-        for (c, slot) in self.bodies.iter_mut().enumerate() {
-            let Some(body) = slot else { continue };
-            if body_hit & (1 << c) != 0 {
-                body.active = body.tail;
+        for (c, bodies) in self.bodies.iter_mut().enumerate() {
+            for body in bodies {
+                if body.active == 0 {
+                    continue;
+                }
+                body.active -= 1;
+                if self.explicit_reverb[c] {
+                    body.rev += (self.channels[c].reverb_send - body.rev) * k;
+                }
+                if self.explicit_chorus[c] {
+                    body.cho += (self.channels[c].chorus_send - body.cho) * k;
+                }
+                let (bl, br) = body.process();
+                dry_l += bl;
+                dry_r += br;
+                rev_in_l += bl * body.rev;
+                rev_in_r += br * body.rev;
+                cho_in_l += bl * body.cho;
+                cho_in_r += br * body.cho;
             }
-            if body.active == 0 {
-                continue;
-            }
-            body.active -= 1;
-            let (bl, br) = body.process(body_bus[c].0, body_bus[c].1);
-            dry_l += bl;
-            dry_r += br;
-            rev_in_l += bl * body.rev;
-            rev_in_r += br * body.rev;
-            cho_in_l += bl * body.cho;
-            cho_in_r += br * body.cho;
         }
-
         let drum_ch = &self.channels[9];
-        let drum_level = self.mix[9].level * SQRT2;
+        let drum_mix = &self.mix[9];
         for drum in &mut self.drums {
             if drum.is_finished() {
                 continue;
             }
             let d = drum.render_sample(sr);
-            let (pan_l, pan_r) = drum.pan_gains(drum_ch.pan);
-            let sl = d * pan_l * drum_level;
-            let sr_out = d * pan_r * drum_level;
+            // Keep each drum's stereo placement inside the smoothed kit pan.
+            let (pan_l, pan_r) = drum.pan_gains(0.5);
+            let sl = d * pan_l * drum_mix.gain_l * SQRT2;
+            let sr_out = d * pan_r * drum_mix.gain_r * SQRT2;
 
             dry_l += sl;
             dry_r += sr_out;

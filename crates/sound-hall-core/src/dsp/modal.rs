@@ -159,7 +159,7 @@ impl ModalBank {
         let mut mode_amps = [0.0_f32; MAX_MODES];
         let mut energy = 0.0_f32;
         let mut authored_energy = 0.0_f32;
-        for i in 0..self.mode_count {
+        for (i, mode_amp) in mode_amps.iter_mut().take(self.mode_count).enumerate() {
             let spec = self.specs[i];
             let f = freq * spec.ratio;
             if f < 18.0 || f >= 0.45 * sr || spec.amp <= 0.0 {
@@ -169,7 +169,7 @@ impl ModalBank {
             }
             self.active[i] = true;
             let amp = spec.amp * self.velocity_weight(spec.ratio) * self.strike_weight(i);
-            mode_amps[i] = amp;
+            *mode_amp = amp;
             energy += amp * amp;
             authored_energy += spec.amp * spec.amp;
         }
@@ -179,7 +179,7 @@ impl ModalBank {
             0.0
         };
 
-        for i in 0..self.mode_count {
+        for (i, &mode_amp) in mode_amps.iter().take(self.mode_count).enumerate() {
             if !self.active[i] {
                 continue;
             }
@@ -190,7 +190,7 @@ impl ModalBank {
             let freq_damp = (440.0 / f.max(120.0)).powf(0.18).clamp(0.35, 1.35);
             let decay = (spec.decay * freq_damp).max(0.003);
             let r = (-1.0 / (decay * sr)).exp().clamp(0.0, 0.99997);
-            self.g[i] = mode_amps[i] * gain_comp * w.sin();
+            self.g[i] = mode_amp * gain_comp * w.sin();
             self.a1[i] = 2.0 * r * w.cos();
             self.a2[i] = r * r;
         }

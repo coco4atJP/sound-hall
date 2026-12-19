@@ -988,7 +988,7 @@ impl WindBoreModel {
             cylindrical_odd,
             breath_noise: breath_noise.clamp(0.0, 0.8),
             brightness: brightness.clamp(0.1, 1.0),
-            scoop_cents: scoop_cents.clamp(-200.0, 200.0),
+            scoop_cents: scoop_cents.clamp(-1200.0, 1200.0),
             scoop_time: scoop_time.max(0.005),
             formant_mix: formant_mix.clamp(0.0, 1.0),
             tilt_hz: voicing.tilt_hz.max(100.0),

@@ -1,4 +1,7 @@
-use std::f32::consts::{PI, SQRT_2};
+mod fm;
+
+use fm::FmBank;
+use std::f32::consts::SQRT_2;
 
 use crate::dsp::envelope::{Adsr, AdsrParams, HumanVibrato, Lfo};
 use crate::dsp::filter::{FormantBank, OnePoleLp, StereoSvf, SvfFilter, SvfMode};
@@ -10,8 +13,8 @@ use crate::dsp::waveguide::{BowedStringModel, PluckedStringModel, WindBoreModel}
 use crate::piano::{NoteParams, PianoNote, PianoVoicing};
 
 use super::patch::{
-    BowedParams, FmAlgorithm, FmParams, ModalParams, OrganParams, PluckedParams, PresetMetadata,
-    SubParams, SynthEngineKind, WindParams,
+    BowedParams, ModalParams, OrganParams, PluckedParams, PresetMetadata, SubParams,
+    SynthEngineKind, WindParams,
 };
 
 const DRAWBAR_RATIOS: [f32; 9] = [0.5, 1.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
@@ -75,13 +78,21 @@ enum WindSource {
     Section(Vec<WindSectionPlayer>),
 }
 
+/// Detuning and stereo weights stay constant during a pitch bend.
+struct UnisonOsc {
+    osc: PolyBlepOsc,
+    ratio: f32,
+    gain_l: f32,
+    gain_r: f32,
+}
+
 enum EngineRuntime {
     Plucked {
         params: PluckedParams,
         primary: Box<PluckedStringModel>,
         secondary: Option<Box<PluckedStringModel>>,
         cab_lp: SvfFilter,
-        env_hold_level: f32,
+        quiet_time: f32,
         released: bool,
         release_timer: f32,
     },
@@ -115,10 +126,8 @@ enum EngineRuntime {
         quiet_time: f32,
     },
     Fm {
-        params: FmParams,
-        oscs: [PolyBlepOsc; 4],
-        op_envs: [f32; 4],
-        op3_prev: f32,
+        bank: FmBank,
+        vibrato_depth_cents: f32,
         adsr: Adsr,
         vib_lfo: Lfo,
     },
@@ -135,7 +144,10 @@ enum EngineRuntime {
     },
     Sub {
         params: SubParams,
-        unison_oscs: Vec<PolyBlepOsc>,
+        unison_oscs: Vec<UnisonOsc>,
+        osc2_ratio: f32,
+        filter_decay: f32,
+        pitch_decay: f32,
         osc2: PolyBlepOsc,
         sub_osc: PolyBlepOsc,
         noise_rng: Rng,
@@ -215,6 +227,7 @@ pub struct Voice {
     pub body: Option<BodyKind>,
     /// Share of the output that goes through the body's radiation field.
     pub body_send: f32,
+    timbre: f32,
     raw_trim: f32,
     steal_gain: f32,
     steal_time: f32,
@@ -240,303 +253,310 @@ impl Voice {
         let seed =
             age.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((note as u64) << 8) ^ (channel as u64);
 
-        let runtime =
-            match preset.patch {
-                SynthEngineKind::PluckedString(p) => {
-                    let effective_hz = if p.harmonic_bell {
-                        base_hz * 2.0
-                    } else {
-                        base_hz
-                    };
-                    let rt60 = if p.palm_mute {
-                        p.rt60.min(0.22)
-                    } else {
-                        p.rt60
-                    };
-                    // The voice seed already encodes age/note/channel; fold in the
-                    // instrument identity so every string/voice gets a deterministic but
-                    // distinct personality (tuning, damping, beating, contact evolution).
-                    let string_seed =
-                        seed ^ ((preset.bank as u64) << 40) ^ ((preset.program as u64) << 32);
-                    let primary = PluckedStringModel::new(
-                        effective_hz,
+        let runtime = match preset.patch {
+            SynthEngineKind::PluckedString(p) => {
+                let effective_hz = if p.harmonic_bell {
+                    base_hz * 2.0
+                } else {
+                    base_hz
+                };
+                let rt60 = if p.palm_mute {
+                    p.rt60.min(0.22)
+                } else {
+                    p.rt60
+                };
+                // The voice seed already encodes age/note/channel; fold in the
+                // instrument identity so every string/voice gets a deterministic but
+                // distinct personality (tuning, damping, beating, contact evolution).
+                let string_seed =
+                    seed ^ ((preset.bank as u64) << 40) ^ ((preset.program as u64) << 32);
+                let primary = PluckedStringModel::new(
+                    effective_hz,
+                    sr,
+                    velocity,
+                    p.pick_pos,
+                    p.brightness,
+                    rt60,
+                    p.release_damping,
+                    p.stiffness,
+                    p.buzz,
+                    p.body_specs,
+                    p.body_dry,
+                    p.body_wet,
+                    string_seed,
+                );
+                let secondary = if p.octave_double {
+                    Some(Box::new(PluckedStringModel::new(
+                        effective_hz * 2.0,
                         sr,
-                        velocity,
-                        p.pick_pos,
-                        p.brightness,
-                        rt60,
+                        velocity * 0.85,
+                        p.pick_pos * 1.1,
+                        (p.brightness + 0.08).min(0.98),
+                        rt60 * 0.85,
                         p.release_damping,
                         p.stiffness,
-                        p.buzz,
+                        0.0,
                         p.body_specs,
                         p.body_dry,
                         p.body_wet,
-                        string_seed,
-                    );
-                    let secondary = if p.octave_double {
-                        Some(Box::new(PluckedStringModel::new(
-                            effective_hz * 2.0,
-                            sr,
-                            velocity * 0.85,
-                            p.pick_pos * 1.1,
-                            (p.brightness + 0.08).min(0.98),
-                            rt60 * 0.85,
-                            p.release_damping,
-                            p.stiffness,
-                            0.0,
-                            p.body_specs,
-                            p.body_dry,
-                            p.body_wet,
-                            string_seed ^ 0x5555_AAAA,
-                        )))
-                    } else if p.harmonic_bell {
-                        // Add gentle fundamental anchor under harmonic bell chime
-                        Some(Box::new(PluckedStringModel::new(
-                            base_hz,
-                            sr,
-                            velocity * 0.55,
-                            0.5,
-                            p.brightness * 0.6,
-                            rt60 * 0.7,
-                            p.release_damping,
-                            p.stiffness,
-                            0.0,
-                            p.body_specs,
-                            p.body_dry,
-                            p.body_wet,
-                            string_seed ^ 0x3333_7777,
-                        )))
-                    } else {
-                        None
-                    };
-                    EngineRuntime::Plucked {
-                        params: p,
-                        primary: Box::new(primary),
-                        secondary,
-                        cab_lp: SvfFilter::new(),
-                        env_hold_level: 1.0,
-                        released: false,
-                        release_timer: 0.0,
-                    }
+                        string_seed ^ 0x5555_AAAA,
+                    )))
+                } else if p.harmonic_bell {
+                    // Add gentle fundamental anchor under harmonic bell chime
+                    Some(Box::new(PluckedStringModel::new(
+                        base_hz,
+                        sr,
+                        velocity * 0.55,
+                        0.5,
+                        p.brightness * 0.6,
+                        rt60 * 0.7,
+                        p.release_damping,
+                        p.stiffness,
+                        0.0,
+                        p.body_specs,
+                        p.body_dry,
+                        p.body_wet,
+                        string_seed ^ 0x3333_7777,
+                    )))
+                } else {
+                    None
+                };
+                EngineRuntime::Plucked {
+                    params: p,
+                    primary: Box::new(primary),
+                    secondary,
+                    cab_lp: SvfFilter::new(),
+                    quiet_time: 0.0,
+                    released: false,
+                    release_timer: 0.0,
                 }
-                SynthEngineKind::HammeredString(p) => {
-                    let voicing = PianoVoicing::from_params(&p);
-                    let params = NoteParams::new(note, velocity, &voicing, sr);
-                    let pan = params.pan;
-                    EngineRuntime::Hammered {
-                        note: Box::new(PianoNote::new(params, sr)),
-                        pan,
-                    }
+            }
+            SynthEngineKind::HammeredString(p) => {
+                let voicing = PianoVoicing::from_params(&p);
+                let params = NoteParams::new(note, velocity, &voicing, sr);
+                let pan = params.pan;
+                EngineRuntime::Hammered {
+                    note: Box::new(PianoNote::new(params, sr)),
+                    pan,
                 }
-                SynthEngineKind::BowedString(p) => {
-                    let mut adsr = Adsr::new(p.adsr);
-                    adsr.trigger();
-                    EngineRuntime::Bowed {
-                        params: p,
-                        model: Box::new(BowedStringModel::new(
-                            sr,
-                            p.bow_pressure,
-                            p.brightness,
-                            p.rosin_noise,
-                            p.ensemble_detune,
-                            p.body_scale,
-                            p.vibrato_rate,
-                            seed,
-                        )),
-                        adsr,
-                        trem_lfo: PolyBlepOsc::new(seed ^ 0x9999),
-                    }
+            }
+            SynthEngineKind::BowedString(p) => {
+                let mut adsr = Adsr::new(p.adsr);
+                adsr.trigger();
+                EngineRuntime::Bowed {
+                    params: p,
+                    model: Box::new(BowedStringModel::new(
+                        sr,
+                        p.bow_pressure,
+                        p.brightness,
+                        p.rosin_noise,
+                        p.ensemble_detune,
+                        p.body_scale,
+                        p.vibrato_rate,
+                        seed,
+                    )),
+                    adsr,
+                    trem_lfo: PolyBlepOsc::new(seed ^ 0x9999),
                 }
-                SynthEngineKind::WindBore(p) => {
-                    let mut adsr = Adsr::new(p.adsr);
-                    adsr.trigger();
-                    let drone = if p.drone_fifth {
-                        Some(Box::new(WindBoreModel::new(
-                            p.wind_type,
-                            sr,
-                            false,
-                            p.breath_noise * 0.3,
-                            p.brightness * 0.75,
-                            0.0,
-                            0.02,
-                            p.formant,
-                            p.formant_mix,
-                            p.voicing,
-                            seed ^ 0xD00D,
-                        )))
-                    } else {
-                        None
-                    };
-                    let section_count = (p.section_voices as usize).min(MAX_WIND_SECTION_VOICES);
-                    let source = if section_count > 1 {
-                        let mut rng = Rng::new(seed ^ 0x5EC7_10AA);
-                        let spread_cents = p.section_detune_cents.max(0.0);
-                        let mut players = Vec::with_capacity(section_count);
-                        for i in 0..section_count {
-                            // Symmetric stage position from left (-1) to right (+1).
-                            let pos = i as f32 / (section_count - 1) as f32 * 2.0 - 1.0;
-                            // Symmetric pitch spread across the section with a little jitter.
-                            let jitter = 0.85 + 0.30 * rng.next_f32_unipolar();
-                            let cents = pos * 0.5 * spread_cents * jitter;
-                            // Staggered entrances: players do not start in perfect phase or
-                            // timing, so the section blooms instead of clicking in unison.
-                            let onset_ms = if i == 0 {
-                                0.0
-                            } else {
-                                (i as f32 / (section_count - 1) as f32)
-                                    * WIND_SECTION_ONSET_SPREAD_SEC
-                                    * 1000.0
-                                    + 1.5 * rng.next_f32_unipolar()
-                            };
-                            // Equal-power placement across the stage, scaled so a centre
-                            // player has unity gain on both channels.
-                            let pan = 0.5 + pos * 0.35;
-                            let (pl, pr) = equal_power_pan(pan);
-                            let vib_rate = p.vibrato_rate * (0.94 + 0.12 * rng.next_f32_unipolar());
-                            players.push(WindSectionPlayer {
-                                model: Box::new(WindBoreModel::new(
-                                    p.wind_type,
-                                    sr,
-                                    p.cylindrical_odd,
-                                    p.breath_noise,
-                                    p.brightness,
-                                    p.scoop_cents,
-                                    p.scoop_time,
-                                    p.formant,
-                                    p.formant_mix,
-                                    p.voicing,
-                                    seed ^ ((i as u64 + 1) * 0x2545_F491),
-                                )),
-                                vibrato: HumanVibrato::new(
-                                    vib_rate,
-                                    0.14,
-                                    0.22,
-                                    seed ^ ((i as u64 + 1) * 0x9E37_79B9),
-                                ),
-                                detune: 2.0_f32.powf(cents / 1200.0),
-                                onset_samples: onset_ms.max(0.0) * 0.001 * sr,
-                                elapsed_samples: 0.0,
-                                gain_l: pl * SQRT_2,
-                                gain_r: pr * SQRT_2,
-                            });
+            }
+            SynthEngineKind::WindBore(p) => {
+                let mut adsr = Adsr::new(p.adsr);
+                adsr.trigger();
+                let drone = if p.drone_fifth {
+                    Some(Box::new(WindBoreModel::new(
+                        p.wind_type,
+                        sr,
+                        false,
+                        p.breath_noise * 0.3,
+                        p.brightness * 0.75,
+                        0.0,
+                        0.02,
+                        p.formant,
+                        p.formant_mix,
+                        p.voicing,
+                        seed ^ 0xD00D,
+                    )))
+                } else {
+                    None
+                };
+                let section_count = (p.section_voices as usize).min(MAX_WIND_SECTION_VOICES);
+                let source = if section_count > 1 {
+                    let mut rng = Rng::new(seed ^ 0x5EC7_10AA);
+                    let spread_cents = p.section_detune_cents.max(0.0);
+                    let mut players = Vec::with_capacity(section_count);
+                    for i in 0..section_count {
+                        // Symmetric stage position from left (-1) to right (+1).
+                        let pos = i as f32 / (section_count - 1) as f32 * 2.0 - 1.0;
+                        // Symmetric pitch spread across the section with a little jitter.
+                        let jitter = 0.85 + 0.30 * rng.next_f32_unipolar();
+                        let cents = pos * 0.5 * spread_cents * jitter;
+                        // Staggered entrances: players do not start in perfect phase or
+                        // timing, so the section blooms instead of clicking in unison.
+                        let onset_ms = if i == 0 {
+                            0.0
+                        } else {
+                            (i as f32 / (section_count - 1) as f32)
+                                * WIND_SECTION_ONSET_SPREAD_SEC
+                                * 1000.0
+                                + 1.5 * rng.next_f32_unipolar()
+                        };
+                        // Equal-power placement across the stage, scaled so a centre
+                        // player has unity gain on both channels.
+                        let pan = 0.5 + pos * 0.35;
+                        let (pl, pr) = equal_power_pan(pan);
+                        let vib_rate = p.vibrato_rate * (0.94 + 0.12 * rng.next_f32_unipolar());
+                        players.push(WindSectionPlayer {
+                            model: Box::new(WindBoreModel::new(
+                                p.wind_type,
+                                sr,
+                                p.cylindrical_odd,
+                                p.breath_noise,
+                                p.brightness,
+                                p.scoop_cents,
+                                p.scoop_time,
+                                p.formant,
+                                p.formant_mix,
+                                p.voicing,
+                                seed ^ ((i as u64 + 1) * 0x2545_F491),
+                            )),
+                            vibrato: HumanVibrato::new(
+                                vib_rate,
+                                0.14,
+                                0.22,
+                                seed ^ ((i as u64 + 1) * 0x9E37_79B9),
+                            ),
+                            detune: 2.0_f32.powf(cents / 1200.0),
+                            onset_samples: onset_ms.max(0.0) * 0.001 * sr,
+                            elapsed_samples: 0.0,
+                            gain_l: pl * SQRT_2,
+                            gain_r: pr * SQRT_2,
+                        });
+                    }
+                    WindSource::Section(players)
+                } else {
+                    WindSource::Solo(Box::new(WindBoreModel::new(
+                        p.wind_type,
+                        sr,
+                        p.cylindrical_odd,
+                        p.breath_noise,
+                        p.brightness,
+                        p.scoop_cents,
+                        p.scoop_time,
+                        p.formant,
+                        p.formant_mix,
+                        p.voicing,
+                        seed,
+                    )))
+                };
+                EngineRuntime::Wind {
+                    params: p,
+                    source,
+                    drone,
+                    adsr,
+                    vib_lfo: Lfo::new(p.vibrato_rate, 0.14, 0.22),
+                }
+            }
+            SynthEngineKind::ModalPercussion(p) => {
+                let mut adsr =
+                    Adsr::new(AdsrParams::new(0.0005, 0.01, 1.0, p.release_time.max(0.04)));
+                adsr.trigger();
+                EngineRuntime::Modal {
+                    params: p,
+                    bank: Box::new(ModalBank::new_with_strike(
+                        p.modes,
+                        base_hz,
+                        sr,
+                        velocity,
+                        p.strike_position,
+                        p.mallet_hardness,
+                        p.noise_amt,
+                        p.tremolo_hz,
+                        p.tremolo_depth,
+                        seed,
+                    )),
+                    adsr,
+                    elapsed: 0.0,
+                    re_struck: false,
+                    quiet_time: 0.0,
+                }
+            }
+            SynthEngineKind::Fm4Op(p) => {
+                let mut adsr = Adsr::new(p.adsr);
+                adsr.trigger();
+                EngineRuntime::Fm {
+                    bank: FmBank::new(&p, velocity, sr),
+                    vibrato_depth_cents: p.vibrato_depth_cents,
+                    adsr,
+                    vib_lfo: Lfo::new(p.vibrato_rate, 0.15, 0.2),
+                }
+            }
+            SynthEngineKind::AdditiveOrgan(p) => {
+                let mut adsr = Adsr::new(p.adsr);
+                adsr.trigger();
+                let mut rng = Rng::new(seed);
+                let mut oscs = core::array::from_fn(|i| {
+                    let phase = rng.next_f32_unipolar() * 0.03; // Slight random phase avoids spike
+                    PolyBlepOsc::new(seed ^ (i as u64 + 7)).with_phase(phase)
+                });
+                let _ = &mut oscs;
+                let click_remaining = ((0.003 * sr).round() as usize).max(8);
+                EngineRuntime::Organ {
+                    params: p,
+                    oscs,
+                    perc_osc: PolyBlepOsc::new(seed ^ 0x4444),
+                    perc_env: if p.percussion_level > 0.0 { 1.0 } else { 0.0 },
+                    click_rng: Rng::new(seed ^ 0x7777),
+                    click_lp: OnePoleLp::new(),
+                    click_remaining,
+                    rotary_lfo: PolyBlepOsc::new(seed ^ 0x8888),
+                    adsr,
+                }
+            }
+            SynthEngineKind::FormantSubtractive(p) => {
+                let mut adsr = Adsr::new(p.adsr);
+                adsr.trigger();
+                let count = p.unison_voices.clamp(1, 5) as usize;
+                let mut rng = Rng::new(seed);
+                let norm = 1.0 / (count as f32).sqrt();
+                let unison_oscs = (0..count)
+                    .map(|i| {
+                        let pos = if count > 1 {
+                            (i as f32 / (count - 1) as f32) * 2.0 - 1.0
+                        } else {
+                            0.0
+                        };
+                        let spread = pos * p.stereo_spread * 0.45;
+                        UnisonOsc {
+                            osc: PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 19))
+                                .with_phase(if i == 0 { 0.0 } else { rng.next_f32_unipolar() }),
+                            ratio: 2.0_f32.powf(pos * p.unison_detune_cents / 1200.0),
+                            gain_l: (1.0 - spread) * norm,
+                            gain_r: (1.0 + spread) * norm,
                         }
-                        WindSource::Section(players)
-                    } else {
-                        WindSource::Solo(Box::new(WindBoreModel::new(
-                            p.wind_type,
-                            sr,
-                            p.cylindrical_odd,
-                            p.breath_noise,
-                            p.brightness,
-                            p.scoop_cents,
-                            p.scoop_time,
-                            p.formant,
-                            p.formant_mix,
-                            p.voicing,
-                            seed,
-                        )))
-                    };
-                    EngineRuntime::Wind {
-                        params: p,
-                        source,
-                        drone,
-                        adsr,
-                        vib_lfo: Lfo::new(p.vibrato_rate, 0.14, 0.22),
-                    }
+                    })
+                    .collect();
+                let osc2_semi = p.osc2_semitones + p.osc2_detune_cents / 100.0;
+                let formants = p
+                    .formant
+                    .map(|fp| (FormantBank::new(fp, sr), FormantBank::new(fp, sr)));
+                EngineRuntime::Sub {
+                    params: p,
+                    unison_oscs,
+                    osc2_ratio: 2.0_f32.powf(osc2_semi / 12.0),
+                    filter_decay: (-4.5 / (sr * p.filter_env_decay.max(0.015))).exp(),
+                    pitch_decay: (-4.5 / (sr * p.pitch_env_decay.max(0.01))).exp(),
+                    osc2: PolyBlepOsc::new(seed ^ 0xCAFE),
+                    sub_osc: PolyBlepOsc::new(seed ^ 0xBABE),
+                    noise_rng: Rng::new(seed ^ 0xDEAD),
+                    filter: StereoSvf::new(),
+                    formants,
+                    lfo: PolyBlepOsc::new(seed ^ 0xFACE),
+                    adsr,
+                    filter_env: 1.0,
+                    pitch_env: 1.0,
                 }
-                SynthEngineKind::ModalPercussion(p) => {
-                    let mut adsr =
-                        Adsr::new(AdsrParams::new(0.0005, 0.01, 1.0, p.release_time.max(0.04)));
-                    adsr.trigger();
-                    EngineRuntime::Modal {
-                        params: p,
-                        bank: Box::new(ModalBank::new_with_strike(
-                            p.modes,
-                            base_hz,
-                            sr,
-                            velocity,
-                            p.strike_position,
-                            p.mallet_hardness,
-                            p.noise_amt,
-                            p.tremolo_hz,
-                            p.tremolo_depth,
-                            seed,
-                        )),
-                        adsr,
-                        elapsed: 0.0,
-                        re_struck: false,
-                        quiet_time: 0.0,
-                    }
-                }
-                SynthEngineKind::Fm4Op(p) => {
-                    let mut adsr = Adsr::new(p.adsr);
-                    adsr.trigger();
-                    EngineRuntime::Fm {
-                        params: p,
-                        oscs: [
-                            PolyBlepOsc::new(seed),
-                            PolyBlepOsc::new(seed ^ 11),
-                            PolyBlepOsc::new(seed ^ 22),
-                            PolyBlepOsc::new(seed ^ 33),
-                        ],
-                        op_envs: [1.0; 4],
-                        op3_prev: 0.0,
-                        adsr,
-                        vib_lfo: Lfo::new(p.vibrato_rate, 0.15, 0.2),
-                    }
-                }
-                SynthEngineKind::AdditiveOrgan(p) => {
-                    let mut adsr = Adsr::new(p.adsr);
-                    adsr.trigger();
-                    let mut rng = Rng::new(seed);
-                    let mut oscs = core::array::from_fn(|i| {
-                        let phase = rng.next_f32_unipolar() * 0.03; // Slight random phase avoids spike
-                        PolyBlepOsc::new(seed ^ (i as u64 + 7)).with_phase(phase)
-                    });
-                    let _ = &mut oscs;
-                    let click_remaining = ((0.003 * sr).round() as usize).max(8);
-                    EngineRuntime::Organ {
-                        params: p,
-                        oscs,
-                        perc_osc: PolyBlepOsc::new(seed ^ 0x4444),
-                        perc_env: if p.percussion_level > 0.0 { 1.0 } else { 0.0 },
-                        click_rng: Rng::new(seed ^ 0x7777),
-                        click_lp: OnePoleLp::new(),
-                        click_remaining,
-                        rotary_lfo: PolyBlepOsc::new(seed ^ 0x8888),
-                        adsr,
-                    }
-                }
-                SynthEngineKind::FormantSubtractive(p) => {
-                    let mut adsr = Adsr::new(p.adsr);
-                    adsr.trigger();
-                    let count = p.unison_voices.clamp(1, 5) as usize;
-                    let mut rng = Rng::new(seed);
-                    let unison_oscs =
-                        (0..count)
-                            .map(|i| {
-                                PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 19))
-                                    .with_phase(if i == 0 { 0.0 } else { rng.next_f32_unipolar() })
-                            })
-                            .collect();
-                    let formants = p
-                        .formant
-                        .map(|fp| (FormantBank::new(fp, sr), FormantBank::new(fp, sr)));
-                    EngineRuntime::Sub {
-                        params: p,
-                        unison_oscs,
-                        osc2: PolyBlepOsc::new(seed ^ 0xCAFE),
-                        sub_osc: PolyBlepOsc::new(seed ^ 0xBABE),
-                        noise_rng: Rng::new(seed ^ 0xDEAD),
-                        filter: StereoSvf::new(),
-                        formants,
-                        lfo: PolyBlepOsc::new(seed ^ 0xFACE),
-                        adsr,
-                        filter_env: 1.0,
-                        pitch_env: 1.0,
-                    }
-                }
-            };
+            }
+        };
 
         let vel_gain = (velocity / VELOCITY_REF).powf(velocity_exponent(&preset.patch));
         Self {
@@ -563,6 +583,7 @@ impl Voice {
             board_pos: ((note as f32 - 21.0) / 87.0).clamp(0.0, 1.0),
             body: body_kind(preset).map(|b| b.0),
             body_send: body_kind(preset).map_or(0.0, |b| b.1),
+            timbre: 1.0,
             raw_trim: raw_output_trim(&preset.patch),
             steal_gain: 1.0,
             steal_time: 0.005,
@@ -570,6 +591,19 @@ impl Voice {
             last_level: 1.0,
             runtime,
         }
+    }
+
+    /// Update a held voice's brightness without re-triggering it. The caller
+    /// smooths the multiplier in the range 1/16..=16 (unity by default).
+    /// Scales final subtractive cutoff or inter-operator FM modulation depth.
+    /// Physical resonators, drawbars and parallel FM carriers are unchanged.
+    #[inline]
+    pub fn set_timbre(&mut self, multiplier: f32) {
+        self.timbre = if multiplier.is_finite() {
+            multiplier.clamp(1.0 / 16.0, 16.0)
+        } else {
+            1.0
+        };
     }
 
     pub fn release(&mut self) {
@@ -689,7 +723,10 @@ impl Voice {
             }
         }
 
-        let freq = (self.base_hz * pitch_bend_ratio).clamp(16.0, 0.44 * sr);
+        let tuned_hz = self.base_hz * pitch_bend_ratio;
+        // Physical resonators have a finite tuning range. Digital voices
+        // use the full frequency, since lower partials may still be audible.
+        let freq = tuned_hz.clamp(16.0, 0.44 * sr);
         let vel = self.velocity;
 
         let (mut out_l, mut out_r) = match &mut self.runtime {
@@ -698,7 +735,7 @@ impl Voice {
                 primary,
                 secondary,
                 cab_lp,
-                env_hold_level,
+                quiet_time,
                 released,
                 release_timer,
             } => {
@@ -709,10 +746,10 @@ impl Voice {
                 };
                 let mut s = primary.next_sample(effective_hz, sr);
                 if let Some(sec) = secondary {
-                    let sec_hz = if params.harmonic_bell {
-                        freq
-                    } else {
+                    let sec_hz = if params.octave_double {
                         effective_hz * 2.0
+                    } else {
+                        freq
                     };
                     s = s * 0.72 + sec.next_sample(sec_hz, sr) * 0.36;
                 }
@@ -721,20 +758,25 @@ impl Voice {
                     s = (s * drive).tanh() * 0.65;
                     s = cab_lp.process(s, 3600.0, 0.75, sr, SvfMode::LowPass);
                 }
+                *release_timer += 1.0 / sr;
                 if *released {
-                    *release_timer += 1.0 / sr;
                     let damp_sec = (params.release_damping * 4.5).max(0.06);
                     let fade = (1.0 - *release_timer / damp_sec).clamp(0.0, 1.0);
-                    *env_hold_level = fade * fade;
-                    if fade <= 0.0 || (*release_timer > 0.04 && s.abs() < 1e-4) {
+                    s *= fade * fade;
+                    if fade <= 0.0 {
                         self.finished = true;
                     }
-                    s *= *env_hold_level;
+                }
+                // A single zero crossing can occur long before the string
+                // stops ringing. Reclaim only after sustained silence.
+                let may_finish = *released || *release_timer > (params.rt60 * 1.4).max(1.2);
+                if may_finish && s.abs() < 6e-5 {
+                    *quiet_time += 1.0 / sr;
+                    if *quiet_time >= 0.075 {
+                        self.finished = true;
+                    }
                 } else {
-                    *release_timer += 1.0 / sr;
-                    if *release_timer > (params.rt60 * 1.4).max(1.2) && s.abs() < 2e-4 {
-                        self.finished = true;
-                    }
+                    *quiet_time = 0.0;
                 }
                 (s, s)
             }
@@ -862,10 +904,8 @@ impl Voice {
                 (s, s)
             }
             EngineRuntime::Fm {
-                params,
-                oscs,
-                op_envs,
-                op3_prev,
+                bank,
+                vibrato_depth_cents,
                 adsr,
                 vib_lfo,
             } => {
@@ -873,68 +913,9 @@ impl Voice {
                 if adsr.is_finished() {
                     self.finished = true;
                 }
-                let vib_cents =
-                    vib_lfo.next_sine(sr) * (params.vibrato_depth_cents + mod_wheel * 25.0);
-                let f_note = freq * 2.0_f32.powf(vib_cents / 1200.0);
-
-                let dt_sec = 1.0 / sr;
-                let mut op_vals = [0.0_f32; 4];
-                for i in 0..4 {
-                    let op = &params.ops[i];
-                    let coeff = (-4.5 * dt_sec / op.decay.max(0.01)).exp();
-                    op_envs[i] = op.sustain + (op_envs[i] - op.sustain) * coeff;
-                    let vel_scale = 1.0 - op.vel_sens + op.vel_sens * vel;
-                    op_vals[i] = op.level * op_envs[i] * vel_scale;
-                }
-
-                let op_dt = |i: usize| -> f32 {
-                    let op = &params.ops[i];
-                    let hz = if op.fixed_hz > 0.0 {
-                        op.fixed_hz
-                    } else {
-                        f_note * op.ratio * 2.0_f32.powf(op.detune_cents / 1200.0)
-                    };
-                    PolyBlepOsc::dt(hz, sr)
-                };
-
-                let y3 = oscs[3].next_sample_pm(
-                    Waveform::Sine,
-                    op_dt(3),
-                    *op3_prev * params.feedback * PI,
-                ) * op_vals[3];
-                *op3_prev = flush_denormal(y3);
-
-                let s = match params.algorithm {
-                    FmAlgorithm::Stack4 => {
-                        let y2 =
-                            oscs[2].next_sample_pm(Waveform::Sine, op_dt(2), y3 * PI) * op_vals[2];
-                        let y1 =
-                            oscs[1].next_sample_pm(Waveform::Sine, op_dt(1), y2 * PI) * op_vals[1];
-                        oscs[0].next_sample_pm(Waveform::Sine, op_dt(0), y1 * PI) * op_vals[0]
-                    }
-                    FmAlgorithm::Dual2x2 => {
-                        let y2 =
-                            oscs[2].next_sample_pm(Waveform::Sine, op_dt(2), y3 * PI) * op_vals[2];
-                        let y1 = oscs[1].next_sample(Waveform::Sine, op_dt(1)) * op_vals[1];
-                        let y0 =
-                            oscs[0].next_sample_pm(Waveform::Sine, op_dt(0), y1 * PI) * op_vals[0];
-                        (y2 + y0) * 0.6
-                    }
-                    FmAlgorithm::ThreeToOne => {
-                        let y2 = oscs[2].next_sample(Waveform::Sine, op_dt(2)) * op_vals[2];
-                        let y1 = oscs[1].next_sample(Waveform::Sine, op_dt(1)) * op_vals[1];
-                        oscs[0].next_sample_pm(Waveform::Sine, op_dt(0), (y3 + y2 + y1) * PI)
-                            * op_vals[0]
-                    }
-                    FmAlgorithm::Parallel => {
-                        let y2 = oscs[2].next_sample(Waveform::Sine, op_dt(2)) * op_vals[2];
-                        let y1 = oscs[1].next_sample(Waveform::Sine, op_dt(1)) * op_vals[1];
-                        let y0 = oscs[0].next_sample(Waveform::Sine, op_dt(0)) * op_vals[0];
-                        (y3 + y2 + y1 + y0) * 0.42
-                    }
-                };
-
-                let out = s * master_env * vel;
+                let vib_cents = vib_lfo.next_sine(sr) * (*vibrato_depth_cents + mod_wheel * 25.0);
+                let f_note = tuned_hz * 2.0_f32.powf(vib_cents / 1200.0);
+                let out = bank.next(f_note, sr, self.timbre) * master_env * vel;
                 (out, out)
             }
             EngineRuntime::Organ {
@@ -957,12 +938,10 @@ impl Voice {
                 for i in 0..9 {
                     let level = params.drawbars[i];
                     if level > 0.001 {
-                        let h_hz = freq * DRAWBAR_RATIOS[i];
-                        if h_hz < 0.45 * sr {
-                            let dt = PolyBlepOsc::dt(h_hz, sr);
-                            sum += oscs[i].next_sample(Waveform::Sine, dt) * level;
-                            weight_sum += level;
-                        }
+                        let dt = tuned_hz * DRAWBAR_RATIOS[i] / sr;
+                        let (sample, gain) = oscs[i].next_tuned(Waveform::Sine, dt);
+                        sum += sample * level;
+                        weight_sum += gain * level;
                     }
                 }
                 if weight_sum > 1e-4 {
@@ -971,8 +950,8 @@ impl Voice {
 
                 // 2nd or 3rd harmonic percussion transient
                 if *perc_env > 0.001 && params.percussion_level > 0.001 {
-                    let dt_p = PolyBlepOsc::dt(freq * params.percussion_harmonic, sr);
-                    sum += perc_osc.next_sample(Waveform::Sine, dt_p)
+                    let dt_p = tuned_hz * params.percussion_harmonic / sr;
+                    sum += perc_osc.next_tuned(Waveform::Sine, dt_p).0
                         * (*perc_env)
                         * params.percussion_level;
                     *perc_env *= (-1.0 / (0.095 * sr)).exp();
@@ -1013,6 +992,9 @@ impl Voice {
             EngineRuntime::Sub {
                 params,
                 unison_oscs,
+                osc2_ratio,
+                filter_decay,
+                pitch_decay,
                 osc2,
                 sub_osc,
                 noise_rng,
@@ -1027,49 +1009,31 @@ impl Voice {
                 if adsr.is_finished() {
                     self.finished = true;
                 }
-                let dt_sec = 1.0 / sr;
-                *filter_env *= (-4.5 * dt_sec / params.filter_env_decay.max(0.015)).exp();
-                *pitch_env *= (-4.5 * dt_sec / params.pitch_env_decay.max(0.01)).exp();
+                *filter_env = flush_denormal(*filter_env * *filter_decay);
+                *pitch_env = flush_denormal(*pitch_env * *pitch_decay);
 
                 let dt_lfo = PolyBlepOsc::dt(params.lfo_rate, sr);
                 let lfo_val = lfo.next_sample(Waveform::Sine, dt_lfo);
                 let pitch_mod_semi = params.pitch_env_semitones * (*pitch_env)
                     + (lfo_val * (params.lfo_depth_cents + mod_wheel * 28.0)) / 100.0;
-                let note_hz = (freq * 2.0_f32.powf(pitch_mod_semi / 12.0)).clamp(16.0, 0.45 * sr);
+                let note_hz = tuned_hz * 2.0_f32.powf(pitch_mod_semi / 12.0);
+                let dt = note_hz / sr;
 
-                let count = unison_oscs.len();
-                let mut sum_l = 0.0_f32;
-                let mut sum_r = 0.0_f32;
-                for (i, uosc) in unison_oscs.iter_mut().enumerate() {
-                    let norm_idx = if count > 1 {
-                        (i as f32 / (count - 1) as f32) * 2.0 - 1.0
-                    } else {
-                        0.0
-                    };
-                    let u_hz =
-                        note_hz * 2.0_f32.powf((norm_idx * params.unison_detune_cents) / 1200.0);
-                    let u_dt = PolyBlepOsc::dt(u_hz, sr);
-                    let s = uosc.next_sample(params.osc1_wave, u_dt);
-                    let spread = norm_idx * params.stereo_spread;
-                    sum_l += s * (1.0 - spread * 0.45);
-                    sum_r += s * (1.0 + spread * 0.45);
+                let (mut mono_l, mut mono_r) = (0.0, 0.0);
+                for u in unison_oscs {
+                    let s = u.osc.next_tuned(params.osc1_wave, dt * u.ratio).0;
+                    mono_l += s * u.gain_l;
+                    mono_r += s * u.gain_r;
                 }
-                let u_norm = 1.0 / (count as f32).sqrt();
-                let mut mono_l = sum_l * u_norm;
-                let mut mono_r = sum_r * u_norm;
 
                 if params.osc2_level > 0.001 {
-                    let osc2_semi = params.osc2_semitones + params.osc2_detune_cents / 100.0;
-                    let hz2 = note_hz * 2.0_f32.powf(osc2_semi / 12.0);
-                    let s2 = osc2.next_sample(params.osc2_wave, PolyBlepOsc::dt(hz2, sr))
-                        * params.osc2_level;
+                    let s2 =
+                        osc2.next_tuned(params.osc2_wave, dt * *osc2_ratio).0 * params.osc2_level;
                     mono_l += s2;
                     mono_r += s2;
                 }
                 if params.sub_level > 0.001 {
-                    let s_sub = sub_osc
-                        .next_sample(Waveform::Square, PolyBlepOsc::dt(note_hz * 0.5, sr))
-                        * params.sub_level;
+                    let s_sub = sub_osc.next_tuned(Waveform::Square, dt * 0.5).0 * params.sub_level;
                     mono_l += s_sub;
                     mono_r += s_sub;
                 }
@@ -1081,10 +1045,10 @@ impl Voice {
 
                 // Filter cutoff with velocity scaling, keytracking, envelope, and LFO
                 let key_factor = (note_hz / 261.63).powf(params.keytrack.clamp(0.0, 1.0));
-                let cutoff = (params.cutoff_hz * key_factor * (0.55 + 0.45 * vel)
+                let cutoff_hz = params.cutoff_hz * key_factor * (0.55 + 0.45 * vel)
                     + params.filter_env_amt * (*filter_env) * (0.5 + 0.5 * vel)
-                    + params.lfo_filter_amt * lfo_val)
-                    .clamp(35.0, 0.45 * sr);
+                    + params.lfo_filter_amt * lfo_val;
+                let cutoff = (cutoff_hz * self.timbre).clamp(35.0, 0.45 * sr);
 
                 // Filter both sides: the unison/stereo spread must go through the same filter,
                 // otherwise bright unfiltered detuned saws leak around every filter sweep.

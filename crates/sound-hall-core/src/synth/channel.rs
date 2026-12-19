@@ -8,6 +8,8 @@ pub struct ChannelState {
     pub volume: f32,
     pub pan: f32,
     pub expression: f32,
+    /// Stage setback (CC16), from the front desk to the back row.
+    pub depth: f32,
     pub mod_wheel: f32,
     /// CC 74 brightness ratio. 64 leaves the authored timbre unchanged.
     pub timbre: f32,
@@ -33,6 +35,7 @@ impl ChannelState {
             volume: 100.0 / 127.0,
             pan: 0.5,
             expression: 1.0,
+            depth: 0.0,
             mod_wheel: 0.0,
             timbre: 1.0,
             sustain: false,
@@ -51,6 +54,7 @@ impl ChannelState {
         self.pan = 0.5;
         self.expression = 1.0;
         self.mod_wheel = 0.0;
+        self.depth = 0.0;
         self.timbre = 1.0;
         self.sustain = false;
         self.pitch_bend = 0.0;
@@ -94,6 +98,7 @@ impl ChannelState {
             7 => self.volume = norm,
             10 => self.pan = (value.min(127) as f32) / 127.0,
             11 => self.expression = norm,
+            16 => self.depth = norm,
             64 => {
                 let next = value >= 64;
                 let changed = self.sustain != next;

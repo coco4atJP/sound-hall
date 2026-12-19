@@ -128,8 +128,8 @@ impl StereoChorus {
 /// Concert-hall reverb by convolution with a physically computed hall response.
 ///
 /// The hall (see [`super::room`]) is a real-sized room with frequency-dependent wall and air
-/// absorption, image-source early reflections with surface scattering and a statistically
-/// exact diffuse tail, picked up by an angled pair of spaced cardioid microphones. The left
+/// absorption, image-source early reflections with surface scattering and a diffuse
+/// tail, picked up by an angled pair of spaced cardioid microphones. The left
 /// and right send channels are two sources on the stage, so instruments keep their place in
 /// the reverberation. Long responses are applied with low-latency partitioned convolution.
 pub struct HallReverb {
@@ -144,7 +144,13 @@ pub struct HallReverb {
     room_size: f32,
     damp: f32,
     wet_mix: f32,
-    width: f32,
+    /// Slew only live mix changes. Pre-render configuration is instantaneous.
+    wet_now: f32,
+    ramp_left: usize,
+    running: bool,
+    /// Additional separation of the stage microphones from the hall return.
+    pre_delay: Vec<[f32; 2]>,
+    pre_index: usize,
 }
 
 impl core::fmt::Debug for HallReverb {
@@ -158,15 +164,16 @@ impl core::fmt::Debug for HallReverb {
 }
 
 impl HallReverb {
-    /// Wet energy of a unit impulse on both sends at full mix: keeps the engine's
-    /// established send/return balance.
-    const TARGET_ENERGY: f32 = 2.6;
+    pub const DEFAULT_SIZE: f32 = 0.78;
+    pub const DEFAULT_DAMP: f32 = 0.38;
+    pub const DEFAULT_MIX: f32 = 0.48;
+    /// Nominal midband power gain at full wet for a centered mono source.
+    const TARGET_POWER: f64 = 5.4;
 
     pub fn new(sr: f32) -> Self {
         let sr = sr.max(8000.0);
-        // Send high-pass (2nd order, 80 Hz): a hall reverberates bass too, but sub-bass
-        // build-up only muddies the mix.
-        let w = TAU * 80.0 / sr;
+        // Keep the low end of the stage close, with less rumble in the return.
+        let w = TAU * 108.0 / sr;
         let alpha = w.sin() / (2.0 * 0.7);
         let cw = w.cos();
         let a0 = 1.0 + alpha;
@@ -182,10 +189,14 @@ impl HallReverb {
             ],
             hp_a: [-2.0 * cw / a0, (1.0 - alpha) / a0],
             gain: 1.0,
-            room_size: 0.78,
-            damp: 0.38,
-            wet_mix: 0.30,
-            width: 0.9,
+            room_size: Self::DEFAULT_SIZE,
+            damp: Self::DEFAULT_DAMP,
+            wet_mix: Self::DEFAULT_MIX,
+            wet_now: Self::DEFAULT_MIX,
+            ramp_left: 0,
+            running: false,
+            pre_delay: Vec::new(),
+            pre_index: 0,
         };
         rev.update_tank();
         rev
@@ -197,55 +208,86 @@ impl HallReverb {
         let room = room_ir(&spec, self.sr);
         let [l, r] = &room.ir;
         self.conv = StereoConvolver::matrix(&l[0], &r[0], &l[1], &r[1]);
-        let energy = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b).map(|(x, y)| (x + y) * (x + y)).sum::<f32>()
-        };
-        let e = 0.5 * (energy(&l[0], &r[0]) + energy(&l[1], &r[1]));
-        self.gain = (Self::TARGET_ENERGY / e.max(1e-12)).sqrt();
+        self.gain = (Self::TARGET_POWER / room.centre_power(self.sr).max(1e-12)).sqrt() as f32;
+        // The convolver already delays by one block. Keep the total predelay
+        // independent of sample rate, from 8 ms in a chamber to 16 ms in a hall.
+        let samples = ((0.008 + 0.008 * self.room_size) * self.sr).round() as usize;
+        let len = samples.saturating_sub(StereoConvolver::latency()).max(1);
+        self.pre_delay = vec![[0.0; 2]; len];
+        self.reset_return();
     }
 
     pub fn set_mix(&mut self, mix: f32) {
-        self.wet_mix = if mix.is_finite() {
+        let target = if mix.is_finite() {
             mix.clamp(0.0, 1.0)
         } else {
             0.0
         };
+        if self.wet_mix == target {
+            return;
+        }
+        self.wet_mix = target;
+        if self.running {
+            self.ramp_left = (self.sr * 0.015).round() as usize;
+        } else {
+            self.wet_now = target;
+        }
     }
 
     pub fn mix(&self) -> f32 {
         self.wet_mix
     }
 
-    pub fn set_room_size(&mut self, room_size: f32) {
-        let next = if room_size.is_finite() {
-            room_size.clamp(0.1, 0.96)
+    pub fn size(&self) -> f32 {
+        self.room_size
+    }
+
+    pub fn damp(&self) -> f32 {
+        self.damp
+    }
+
+    /// Install a new room in one IR build. This clears the old reflections and
+    /// allocates convolution buffers. Call during setup or while playback is stopped.
+    pub fn set_room(&mut self, size: f32, damp: f32) {
+        let size = if size.is_finite() {
+            size.clamp(0.1, 0.96)
         } else {
-            0.78
+            Self::DEFAULT_SIZE
         };
-        if (next - self.room_size).abs() < 1e-4 {
+        let damp = if damp.is_finite() {
+            damp.clamp(0.0, 0.95)
+        } else {
+            Self::DEFAULT_DAMP
+        };
+        if (size - self.room_size).abs() < 1e-4 && (damp - self.damp).abs() < 1e-4 {
             return;
         }
-        self.room_size = next;
+        self.room_size = size;
+        self.damp = damp;
         self.update_tank();
     }
 
+    pub fn set_room_size(&mut self, room_size: f32) {
+        self.set_room(room_size, self.damp);
+    }
+
     pub fn set_damp(&mut self, damp: f32) {
-        let next = if damp.is_finite() {
-            damp.clamp(0.0, 0.95)
-        } else {
-            0.38
-        };
-        if (next - self.damp).abs() < 1e-4 {
-            return;
-        }
-        self.damp = next;
-        self.update_tank();
+        self.set_room(self.room_size, damp);
     }
 
     pub fn reset(&mut self) {
         self.conv.reset();
+        self.reset_return();
+    }
+
+    fn reset_return(&mut self) {
         self.hp_l = [0.0; 4];
         self.hp_r = [0.0; 4];
+        self.pre_delay.fill([0.0; 2]);
+        self.pre_index = 0;
+        self.wet_now = self.wet_mix;
+        self.ramp_left = 0;
+        self.running = false;
     }
 
     #[inline]
@@ -258,16 +300,24 @@ impl HallReverb {
     /// Processes wet send input `(left, right)` and returns wet stereo reverb output.
     #[inline]
     pub fn process_send(&mut self, left_send: f32, right_send: f32) -> (f32, f32) {
-        if self.wet_mix <= 1e-4 {
+        // A fully dry render can skip the room. Once the room has started,
+        // keep advancing its state even under mute so old tails cannot return.
+        if !self.running && self.wet_mix == 0.0 {
             return (0.0, 0.0);
+        }
+        self.running = true;
+        if self.ramp_left > 0 {
+            self.wet_now += (self.wet_mix - self.wet_now) / self.ramp_left as f32;
+            self.ramp_left -= 1;
         }
         let xl = Self::highpass(&self.hp_b, &self.hp_a, &mut self.hp_l, left_send);
         let xr = Self::highpass(&self.hp_b, &self.hp_a, &mut self.hp_r, right_send);
-        let (wl, wr) = self.conv.process(xl, xr);
-        let (wl, wr) = (wl * self.gain, wr * self.gain);
-        let wet1 = self.wet_mix * (self.width * 0.5 + 0.5);
-        let wet2 = self.wet_mix * ((1.0 - self.width) * 0.5);
-        (wl * wet1 + wr * wet2, wr * wet1 + wl * wet2)
+        let [l, r] = self.pre_delay[self.pre_index];
+        self.pre_delay[self.pre_index] = [xl, xr];
+        self.pre_index = (self.pre_index + 1) % self.pre_delay.len();
+        let (wl, wr) = self.conv.process(l, r);
+        let gain = self.gain * self.wet_now;
+        (wl * gain, wr * gain)
     }
 }
 
@@ -726,6 +776,97 @@ mod tests {
         assert!(
             max_out <= MasterLimiter::CEILING + 1e-3,
             "max_out={max_out}"
+        );
+    }
+
+    #[test]
+    fn hall_has_separate_attacks_and_a_diffuse_rate_stable_return() {
+        // Independent broad musical-band probe: difference of two one-poles.
+        fn power(ir: &[f32], sr: f32) -> f32 {
+            let alpha = |hz: f32| 1.0 - (-TAU * hz / sr).exp();
+            let (lo, hi) = (alpha(200.0), alpha(2200.0));
+            let (mut a, mut b) = (0.0, 0.0);
+            ir.iter()
+                .map(|&x| {
+                    a += lo * (x - a);
+                    b += hi * (x - b);
+                    (b - a) * (b - a)
+                })
+                .sum()
+        }
+        let measure = |sr: usize| {
+            let mut hall = HallReverb::new(sr as f32);
+            hall.set_mix(1.0);
+            let mut input = vec![0.0; sr];
+            input[0] = 1.0;
+            let (left, right): (Vec<_>, Vec<_>) =
+                input.iter().map(|&x| hall.process_send(x, x)).unzip();
+            let mut total = 0.0;
+            let mut late = 0.0;
+            let mut cross = 0.0;
+            for (i, (&l, &r)) in left.iter().zip(&right).enumerate() {
+                let e = l * l + r * r;
+                if i < sr * 12 / 1000 {
+                    assert!(e < 1e-12);
+                }
+                total += e;
+                if i >= sr * 80 / 1000 {
+                    late += e;
+                    cross += 2.0 * l * r;
+                }
+            }
+            assert!(
+                (0.60..0.86).contains(&(late / total)),
+                "late fraction {}",
+                late / total
+            );
+            assert!(
+                (cross / late).abs() < 0.3,
+                "late correlation {}",
+                cross / late
+            );
+            let weighted = |x: &[f32]| power(x, sr as f32);
+            10.0 * ((weighted(&left) + weighted(&right)) / (2.0 * weighted(&input))).log10()
+        };
+        let (low, high) = (measure(16_000), measure(48_000));
+        assert!(
+            (low - high).abs() < 1.0,
+            "return changed from {low} to {high} dB"
+        );
+    }
+
+    #[test]
+    fn hall_mix_slews_only_during_playback_and_mute_advances_time() {
+        let mut hall = HallReverb::new(8000.0);
+        hall.set_mix(0.0);
+        for _ in 0..500 {
+            assert_eq!(hall.process_send(1.0, 1.0), (0.0, 0.0));
+        }
+        hall.set_mix(1.0);
+        hall.process_send(1.0, 1.0);
+        hall.set_mix(0.0);
+        for _ in 0..60 {
+            hall.process_send(0.0, 0.0);
+        }
+        assert!((hall.wet_now - 0.5).abs() < 1e-4);
+        for _ in 0..60 {
+            hall.process_send(0.0, 0.0);
+        }
+        assert_eq!(hall.wet_now, 0.0);
+        for _ in 0..32_000 {
+            assert_eq!(hall.process_send(0.0, 0.0), (0.0, 0.0));
+        }
+        hall.set_mix(1.0);
+        for _ in 0..2000 {
+            let (l, r) = hall.process_send(0.0, 0.0);
+            assert!(l.abs().max(r.abs()) < 1e-6);
+        }
+        hall.set_room(-1.0, 2.0);
+        assert_eq!((hall.size(), hall.damp()), (0.1, 0.95));
+        hall.set_room(f32::NAN, f32::INFINITY);
+        assert_eq!(
+            (hall.size(), hall.damp()),
+            (HallReverb::DEFAULT_SIZE, HallReverb::DEFAULT_DAMP)
         );
     }
 

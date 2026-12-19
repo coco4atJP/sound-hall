@@ -218,6 +218,8 @@ pub struct DrumVoice {
     filter1: SvfFilter,
     filter2: SvfFilter,
     filter3: SvfFilter,
+    metal_rolloff: SvfFilter,
+    quiet_samples: usize,
     modal: Option<ModalBank>,
 }
 
@@ -266,6 +268,10 @@ impl DrumVoice {
             }
         }
 
+        // A struck plate excites modes with different initial phases.
+        // Keep seeding independent of the stick/noise generator.
+        let mut phases = Rng::new(seed ^ 0xBE11_1600);
+        let metallic = matches!(patch.model, DrumModelKind::MetallicCymbal { .. });
         let reverb_scale = match patch.model {
             DrumModelKind::Kick { .. } => 0.25,
             DrumModelKind::MetallicCymbal { .. } => 0.75,
@@ -290,7 +296,14 @@ impl DrumVoice {
             choke_gain: 1.0,
             finished: false,
             model: patch.model,
-            oscs: core::array::from_fn(|i| PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 31))),
+            oscs: core::array::from_fn(|i| {
+                let osc = PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 31));
+                if metallic {
+                    osc.with_phase(phases.next_f32_unipolar())
+                } else {
+                    osc
+                }
+            }),
             bell_osc: PolyBlepOsc::new(seed ^ 0xBE11),
             metal_gains,
             metal_decay,
@@ -299,6 +312,8 @@ impl DrumVoice {
             filter1: SvfFilter::new(),
             filter2: SvfFilter::new(),
             filter3: SvfFilter::new(),
+            metal_rolloff: SvfFilter::new(),
+            quiet_samples: 0,
             modal,
         }
     }
@@ -492,7 +507,19 @@ impl DrumVoice {
                 if t > decay * 6.5 {
                     self.finished = true;
                 }
-                ((hp * 0.45 + bp * 0.85) + wash * wash_gain) * env + bell
+                // The finite stick contact and radiation bandwidth keep the
+                // hiss from starting with a full-band, single-sample step.
+                let onset = (t / (0.0011 - 0.0006 * self.velocity)).min(1.0);
+                let rise = onset * onset * (3.0 - 2.0 * onset);
+                let plate = ((hp * 0.45 + bp * 0.85) + wash * wash_gain) * env + bell;
+                let air_hz = 9800.0 + 6100.0 * self.velocity;
+                self.metal_rolloff.process(
+                    plate,
+                    air_hz.min(sr * 0.42),
+                    0.707,
+                    sr,
+                    SvfMode::LowPass,
+                ) * rise
             }
             DrumModelKind::ModalDrum { gain, .. } => {
                 let out = if let Some(ref mut m) = self.modal {
@@ -506,10 +533,18 @@ impl DrumVoice {
                 } else {
                     0.0
                 };
-                if (t > 0.15 && out.abs() < 4e-5) || t > 4.0 {
+                // A zero crossing (or cancellation of a closely spaced
+                // pair of modes) does not mean a bell has stopped ringing.
+                if out.abs() < 4e-5 {
+                    self.quiet_samples += 1;
+                } else {
+                    self.quiet_samples = 0;
+                }
+                let fade = ((10.0 - t) / 0.05).clamp(0.0, 1.0);
+                if (t > 0.15 && self.quiet_samples as f32 >= 0.075 * sr) || fade == 0.0 {
                     self.finished = true;
                 }
-                out
+                out * fade
             }
             DrumModelKind::ShakerScrape {
                 hp_hz,
@@ -581,7 +616,7 @@ impl DrumVoice {
                 } else if t < duration {
                     1.0 - 0.15 * progress
                 } else {
-                    (-((t - duration) / 0.045)).exp()
+                    0.85 * (-((t - duration) / 0.045)).exp()
                 };
                 if t > duration + 0.35 {
                     self.finished = true;
@@ -641,6 +676,22 @@ mod tests {
             out.push(s);
         }
         out
+    }
+
+    #[test]
+    fn bells_survive_zero_crossings_and_still_respond_to_choke() {
+        for sr in [16_000.0, 44_100.0, 48_000.0] {
+            for note in [53, 81] {
+                let mut bell = DrumVoice::new(crate::get_drum_patch(note), 96, sr, 2);
+                let out = render_voice(&mut bell, sr, 0.85);
+                let tail = rms(&out[(sr * 0.65) as usize..]);
+                assert!(tail > 1e-4, "note {note} sr {sr} truncated {tail}");
+                bell.choke();
+                let tail = render_voice(&mut bell, sr, 0.02);
+                assert!(bell.is_finished());
+                assert_eq!(tail.last(), Some(&0.0));
+            }
+        }
     }
 
     #[test]

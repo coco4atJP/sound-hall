@@ -18,13 +18,13 @@
 //!   source and microphone mode shapes and their decay follows `rt_at(f)`. They replace part
 //!   of the energy of the lowest octave noise bands, so the bass rings and beats on the
 //!   hall's actual eigenfrequencies instead of sounding like smooth noise.
-//! * **The late reverberation** is a stochastic, statistically exact diffuse field: noise
+//! * **The late reverberation** is a stochastic diffuse field: noise
 //!   whose level follows the room's energy density `4πc/V` and decays per octave band with
 //!   that band's reverberation time (walls and air absorb treble faster), while the two
 //!   microphone signals keep the frequency-dependent coherence of a real diffuse field
-//!   (correlated in the bass, independent in the treble). Its ramp starts shortly before
-//!   the late discrete reflections fade out and completes at the end of the floored
-//!   discrete window, so extending the reflections does not double-count the tail.
+//!   (correlated in the bass, independent in the treble). In large halls a fraction of
+//!   the diffuse field fills gaps between sparse early reflections. The rest rises
+//!   as the late image sources fade out.
 //!
 //! The raw image-source window is capped by order and reach, and the modal bank by mode
 //! count, keeping computation deterministic (fixed-seed RNG) and fast; results are cached
@@ -79,13 +79,13 @@ impl RoomSpec {
         let damp = damp.clamp(0.0, 1.0) as f64;
         let s = 0.55 + 0.6 * size;
         let dims = [32.0 * s, 24.0 * s, 13.0 * s.sqrt()];
-        // Mid-band reverberation of a concert hall, 1.2 s (small) .. 2.6 s (large).
-        let rt_mid = 0.9 + 1.7 * size;
+        // Mid-band reverberation from a chamber (0.9 s) to a large hall (2.95 s).
+        let rt_mid = 0.9 + 2.05 * size;
         let tilt = 0.25 + 0.75 * damp;
         let rt60 = [
-            (63.0, 1.30),
-            (125.0, 1.22),
-            (250.0, 1.10),
+            (63.0, 1.18),
+            (125.0, 1.14),
+            (250.0, 1.07),
             (500.0, 1.03),
             (1000.0, 1.0),
             (2000.0, 1.0 - 0.18 * tilt),
@@ -100,10 +100,10 @@ impl RoomSpec {
         Self {
             dims,
             sources: [
-                [dims[0] * 0.5 - 1.4, stage_y, 1.2],
-                [dims[0] * 0.5 + 1.4, stage_y + 0.6, 1.2],
+                [dims[0] * 0.5 - 2.5 * s, stage_y, 1.2],
+                [dims[0] * 0.5 + 2.5 * s, stage_y + 0.18, 1.2],
             ],
-            mic_centre: [dims[0] * 0.5 + 0.3, stage_y + 7.5 * s, 3.2],
+            mic_centre: [dims[0] * 0.5 + 0.08, stage_y + 7.5 * s, 3.2],
             mic_spacing: 0.3,
             mic_half_angle: 50f64.to_radians(),
             rt60,
@@ -174,6 +174,25 @@ impl RoomSpec {
 /// (which is not included: the dry signal plays that part). `[source][mic]`.
 pub struct RoomIr {
     pub ir: [[Vec<f32>; 2]; 2],
+}
+
+impl RoomIr {
+    /// Measure both microphones for equal left/right sends. The total energy of a
+    /// discrete unit impulse includes everything up to Nyquist, so normalising by
+    /// it would make an unchanged orchestra sound much wetter at 96 or 192 kHz.
+    /// Use a broad ~200–2000 Hz passband instead. The unity-peak biquad has white
+    /// noise power gain b0, so a delta response measures 1 at every sample rate.
+    pub(super) fn centre_power(&self, sr: f32) -> f64 {
+        let mut power = 0.0;
+        for mic in 0..2 {
+            let mut bp = Bq::bandpass(632.4555, 632.4555 / 1800.0, sr as f64);
+            for (&l, &r) in self.ir[0][mic].iter().zip(&self.ir[1][mic]) {
+                let y = bp.process(l as f64 + r as f64);
+                power += 0.5 * y * y / bp.b[0];
+            }
+        }
+        power
+    }
 }
 
 /// Cached computation: a room takes a moment to compute, and every engine instance at the
@@ -329,6 +348,15 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
         .min(t_discrete);
     let beta = spec.mean_reflection();
     let (s_low, s_high) = spec.scattering_bands();
+    // Model the obstruction of low grazing paths by occupied seating. The
+    // floor bounce would otherwise dominate the return and comb-filter the
+    // direct signal. A little early diffuse field represents scattering from
+    // players, stands and seats before the room reaches full mixing density.
+    // Smaller spaces build up closely spaced paths earlier and need less fill.
+    let early_share =
+        (0.44 * spec.scattering * ((t_mix - 0.05) / 0.05).clamp(0.0, 1.0)).clamp(0.0, 0.45);
+    let floor_shadow = (-3.0 * spec.scattering.clamp(0.0, 1.0)).exp();
+    let discrete_gain = (1.0 - early_share).sqrt();
     let mut rng = Rng::new(0x0AC0_0571);
 
     // Microphone capsules: spaced across the hall's width, each turned away from the
@@ -345,7 +373,7 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
         .map(|&side| {
             // side −1 = left microphone (smaller x when facing the stage along −y).
             let pos = [
-                spec.mic_centre[0] - side * 0.5 * spec.mic_spacing,
+                spec.mic_centre[0] + side * 0.5 * spec.mic_spacing,
                 spec.mic_centre[1],
                 spec.mic_centre[2],
             ];
@@ -420,8 +448,15 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
                                 .clamp(0.0, 1.0);
                                 (0.5 * std::f64::consts::PI * x).cos()
                             };
-                            let base =
-                                beta.powi(hits as i32) * cardioid(*axis, d) * r_ref / r * w_early;
+                            let floor_gain = if order == 1 && img[2] < 0.0 {
+                                floor_shadow
+                            } else {
+                                1.0
+                            };
+                            let base = beta.powi(hits as i32) * cardioid(*axis, d) * r_ref / r
+                                * w_early
+                                * discrete_gain
+                                * floor_gain;
                             if base.abs() < 1e-12 {
                                 continue;
                             }
@@ -524,8 +559,8 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
         }
     }
 
-    // Earliest reflection: floor bounce to the nearest capsule. The diffuse field and the
-    // modal bank ramp in shortly before the late discrete reflections fade out.
+    // Earliest reflection: floor bounce to the nearest capsule. Start the
+    // scattered field here, keeping the space before the first arrival clear.
     let first = {
         let mut f = f64::MAX;
         for src in &spec.sources {
@@ -536,16 +571,18 @@ fn compute(spec: &RoomSpec, sr: f64) -> RoomIr {
         }
         f.max(0.0)
     };
-    // The diffuse/modal ramp starts just before the discrete reflections begin to fade
-    // and completes at the end of the discrete window, keeping the early-late field
-    // discrete instead of double-counting it with a full diffuse tail.
+    // The remaining diffuse field and the modal bank take over gradually
+    // as the image sources fade. The two diffuse shares add in power.
     let ramp_start = (t_fade_start - 0.25 * (t_discrete - t_fade_start)).max(first);
     let ramp_span = (t_discrete - ramp_start).max(1e-6);
     let ramp: Vec<f64> = (0..len)
         .map(|i| {
             let t = i as f64 / sr;
             let r = ((t - ramp_start) / ramp_span).clamp(0.0, 1.0);
-            (0.5 * std::f64::consts::PI * r).sin()
+            let diffuse = (0.5 * std::f64::consts::PI * r).sin();
+            let onset = ((t - first) / (0.2 * t_mix).max(0.001)).clamp(0.0, 1.0);
+            let early = (0.5 * std::f64::consts::PI * onset).sin();
+            (early_share * early * early + (1.0 - early_share) * diffuse * diffuse).sqrt()
         })
         .collect();
 
@@ -878,6 +915,18 @@ mod tests {
         // the two low bands lose energy to a nonexistent modal bank.
         let ratio = energy(85.0) / energy(250.0);
         assert!(ratio > 0.175, "late diffuse bass ratio: {ratio}");
+    }
+
+    #[test]
+    fn ipsilateral_capsule_receives_the_first_reflection_sooner() {
+        let spec = RoomSpec::concert_hall(0.78, 0.38);
+        let ir = room_ir(&spec, 44100.0);
+        // The near capsule should lead by several samples for each stage
+        // position. Reversing either the capsules or the inputs breaks this.
+        for (side, paths) in ir.ir.iter().enumerate() {
+            let onset = |mic: usize| paths[mic].iter().position(|x| x.abs() > 0.002).unwrap();
+            assert!(onset(side) + 3 < onset(1 - side));
+        }
     }
 
     #[test]

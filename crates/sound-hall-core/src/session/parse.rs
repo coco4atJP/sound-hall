@@ -108,7 +108,7 @@ fn track(id: &str, ch: &str, program: &str, fields: &[&str]) -> Parse<Track> {
             t.bend_range = Some(integer(v, 1, 24)? as u8);
         } else {
             let cc = controller(key, channel)?;
-            if !matches!(cc, 7 | 10 | 11 | 91 | 93) {
+            if !matches!(cc, 7 | 10 | 11 | 16 | 91 | 93) {
                 return Err(format!("use 'step' or 'curve' for {key}"));
             }
             t.mix.push((cc, integer(v, 0, 127)? as u8));
@@ -124,6 +124,7 @@ fn controller(name: &str, ch: u8) -> Parse<u8> {
         "volume" => Ok(7),
         "pan" => Ok(10),
         "expression" => Ok(11),
+        "depth" => Ok(16),
         "reverb" => Ok(91),
         "chorus" if ch != 9 => Ok(93),
         "sustain" if ch != 9 => Ok(64),

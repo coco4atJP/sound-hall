@@ -217,3 +217,27 @@ fn timbre_controls_live_cutoff_and_pm_depth_without_touching_parallel_carriers()
         assert_eq!(fixed, routing == FmAlgorithm::Parallel);
     }
 }
+
+#[test]
+fn upright_bass_attack_does_not_click_on_the_first_loop_boundary() {
+    use sound_hall_core::get_bank_preset;
+    for sr in [44_100.0, 48_000.0, 96_000.0] {
+        for key in [28, 33, 38, 43] {
+            let mut bass = Voice::new(1, key, 94, get_bank_preset(3, 8), sr, 12, 0.0, 0.0);
+            let hz = 440.0 * 2f32.powf((f32::from(key) - 69.0) / 12.0);
+            let period = (sr / hz).round() as usize;
+            let x = (0..period * 2)
+                .map(|_| bass.render_sample(sr, 1.0, 0.0, 1.0).0)
+                .collect::<Vec<_>>();
+            let peak = x.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+            let jump = x[period - 3..period + 4]
+                .windows(2)
+                .map(|x| (x[1] - x[0]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                peak > 0.01 && jump < 0.09 * peak,
+                "sr {sr}, key {key}, jump {jump}, peak {peak}"
+            );
+        }
+    }
+}

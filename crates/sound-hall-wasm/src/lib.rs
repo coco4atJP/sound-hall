@@ -9,15 +9,14 @@ mod patch;
 use std::alloc::{alloc, dealloc, Layout};
 use std::slice;
 
+use sound_hall_core::analysis::match_gain_db;
 use sound_hall_core::session::{is_session, parse_session};
 use sound_hall_core::{
     all_drums, all_presets, jazz_presets, list_demos, orchestra_presets, parse_demo, parse_score,
     parse_smf, wagakki_presets, write_wav_i16, MidiEvent, MidiSequencer, MidiSong, PresetMetadata,
-    SoundHallEngine,
+    SoundHallEngine, DEFAULT_TAIL_SECONDS,
 };
 
-// Keep the score's release window identical in playback and export.
-const TAIL_SECONDS: f64 = 1.6;
 const MAX_WAV_SECONDS: f64 = 300.0;
 
 /// Opaque studio state wrapping `SoundHallEngine` with a real-time sequencer,
@@ -39,6 +38,8 @@ pub struct WasmStudio {
     channel_last_note: [u8; 16],
     channel_gate_frames: [u32; 16],
     gate_max_frames: u32,
+    // Wait for the last reflections to die away before replacing the convolution IR.
+    hall_hold_frames: usize,
     last_error: Vec<u8>,
     wav_buffer: Vec<u8>,
 }
@@ -64,6 +65,7 @@ impl WasmStudio {
             channel_last_note: [60; 16],
             channel_gate_frames: [0; 16],
             gate_max_frames,
+            hall_hold_frames: 0,
             last_error: Vec::new(),
             wav_buffer: Vec::new(),
         }
@@ -158,6 +160,7 @@ impl WasmStudio {
         self.channel_banks = [0; 16];
         self.channel_last_note = [60; 16];
         self.engine.reset();
+        self.hall_hold_frames = 0;
     }
 
     fn apply_midi_event(&mut self, ev: &MidiEvent) {
@@ -183,8 +186,8 @@ impl WasmStudio {
 
     fn set_loaded_song(&mut self, song: MidiSong, patches: [Option<PresetMetadata>; 16]) -> f32 {
         let sr = self.engine.sample_rate() as f64;
-        let total_secs =
-            (song.duration_secs + TAIL_SECONDS).clamp(0.2, MidiSequencer::MAX_RENDER_SECONDS);
+        let total_secs = (song.duration_secs + DEFAULT_TAIL_SECONDS)
+            .clamp(0.2, MidiSequencer::MAX_RENDER_SECONDS);
         self.seq_total_frames = ((total_secs * sr).ceil() as usize).max(1);
         let dur = song.duration_secs as f32;
         self.song = Some(song);
@@ -244,7 +247,28 @@ impl WasmStudio {
         }
     }
 
+    fn room_change_ready(&self) -> bool {
+        !self.seq_playing && self.engine.active_voice_count() == 0 && self.hall_hold_frames == 0
+    }
+
     fn render_planar_internal(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.render_transport(left, right);
+        // Accept a new room after 80 ms below −80 dBFS in both channels. A single
+        // zero crossing (or a gap between early reflections) is not silence.
+        let n = left.len().min(right.len());
+        let quiet = left[..n]
+            .iter()
+            .zip(&right[..n])
+            .rev()
+            .take_while(|(l, r)| l.abs().max(r.abs()) < 1.0e-4)
+            .count();
+        if quiet < n {
+            self.hall_hold_frames = (self.engine.sample_rate() * 0.08).ceil() as usize;
+        }
+        self.hall_hold_frames = self.hall_hold_frames.saturating_sub(quiet);
+    }
+
+    fn render_transport(&mut self, left: &mut [f32], right: &mut [f32]) {
         let total_frames = left.len().min(right.len());
         if !self.seq_playing || self.song.is_none() {
             self.engine
@@ -517,6 +541,39 @@ pub unsafe extern "C" fn sh_set_reverb_mix(ptr: *mut WasmStudio, mix: f32) {
     if let Some(studio) = ptr.as_mut() {
         studio.engine.set_reverb_mix(mix);
     }
+}
+
+/// Returns 1 when a room change will not interrupt playback or cut the tail.
+///
+/// # Safety
+/// `ptr` must be a valid pointer from `sh_engine_new` or null.
+#[no_mangle]
+pub unsafe extern "C" fn sh_room_change_ready(ptr: *const WasmStudio) -> u32 {
+    u32::from(ptr.as_ref().is_some_and(WasmStudio::room_change_ready))
+}
+
+/// Change room geometry and high frequency absorption while idle. Preparing
+/// the IR is expensive. Never call this from the real-time audio callback.
+/// Returns 1 on success, or 0 with a diagnostic available via `sh_last_error_*`.
+///
+/// # Safety
+/// `ptr` must be a valid pointer from `sh_engine_new` or null.
+#[no_mangle]
+pub unsafe extern "C" fn sh_set_room(ptr: *mut WasmStudio, size: f32, damp: f32) -> u32 {
+    let Some(studio) = ptr.as_mut() else {
+        return 0;
+    };
+    if !(0.1..=0.96).contains(&size) || !(0.0..=0.95).contains(&damp) {
+        studio.last_error = b"Expected room size 0.10..0.96 and damping 0..0.95".to_vec();
+        return 0;
+    }
+    if !studio.room_change_ready() {
+        studio.last_error = b"Stop playback and let the hall decay before changing rooms".to_vec();
+        return 0;
+    }
+    studio.engine.set_room(size, damp);
+    studio.last_error.clear();
+    1
 }
 
 /// Sets global stereo chorus wet mix (`0.0..=1.0`).
@@ -794,6 +851,8 @@ pub unsafe extern "C" fn sh_channel_last_note(ptr: *const WasmStudio, ch: u8) ->
 }
 
 /// Renders the currently loaded song offline into an internal 16-bit PCM WAV buffer.
+/// With normalization enabled, use constant gain to aim for −16 LUFS with
+/// a −1.5 dBTP estimated peak ceiling. Never amplify silence below the gate.
 /// Returns the byte length, or zero with `sh_last_error_*` on failure.
 /// Scores exceeding the five-minute in-memory budget are never silently trimmed.
 ///
@@ -809,13 +868,14 @@ pub unsafe extern "C" fn sh_render_song_wav(ptr: *mut WasmStudio, normalize: u32
         studio.last_error = b"No song loaded".to_vec();
         return 0;
     };
-    if song.duration_secs + TAIL_SECONDS > MAX_WAV_SECONDS {
+    if song.duration_secs + DEFAULT_TAIL_SECONDS > MAX_WAV_SECONDS {
         studio.last_error = b"Web WAV export exceeds 300 s including effect tails. Use the native CLI for longer scores.".to_vec();
         return 0;
     }
     let sr = studio.engine.sample_rate();
     let mut offline = SoundHallEngine::with_polyphony(sr, studio.engine.max_voices());
     offline.set_master_gain(studio.engine.master_gain());
+    offline.set_room(studio.engine.room_size(), studio.engine.room_damp());
     offline.set_reverb_mix(studio.engine.reverb_mix());
     offline.set_chorus_mix(studio.engine.chorus_mix());
     if let Err(err) = patch::install(&mut offline, &studio.patches) {
@@ -823,19 +883,24 @@ pub unsafe extern "C" fn sh_render_song_wav(ptr: *mut WasmStudio, normalize: u32
         return 0;
     }
 
-    let samples = MidiSequencer::render_to_buffer_with_max_secs(
+    let mut samples = MidiSequencer::render_to_buffer_with_max_secs(
         song,
         &mut offline,
-        TAIL_SECONDS,
+        DEFAULT_TAIL_SECONDS,
         MAX_WAV_SECONDS,
     );
-    match write_wav_i16(
-        &mut studio.wav_buffer,
-        sr.round() as u32,
-        2,
-        &samples,
-        normalize != 0,
-    ) {
+    let rate = sr.round() as u32;
+    if normalize != 0 {
+        let gain = match_gain_db(&samples, rate, Some(-16.0), -1.5)
+            .or_else(|| match_gain_db(&samples, rate, None, -1.5));
+        if let Some((db, _)) = gain {
+            let scale = 10f64.powf(db / 20.0) as f32;
+            for sample in &mut samples {
+                *sample *= scale;
+            }
+        }
+    }
+    match write_wav_i16(&mut studio.wav_buffer, rate, 2, &samples, false) {
         Ok(()) => {
             studio.last_error.clear();
             studio.wav_buffer.len()

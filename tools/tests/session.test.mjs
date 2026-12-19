@@ -98,3 +98,107 @@ note 0 1 C4 94`;
     assert.ok(Math.abs(pcm.getInt16(4 * i + 2, true) - right[i] * 32767) <= 1);
   }
 });
+
+test("room changes wait for silence and the complete live tail matches the WAV", async (t) => {
+  const synth = await synthFor(t);
+  const score = `session 1
+tempo 0 120
+track mark 0 0:5 reverb=108 chorus=0
+patch release=0.04
+note 0 0.25 C5 112`;
+  const rate = synth.sampleRate;
+  assert.equal(synth.loadScore(score), 0.125);
+  assert.throws(() => synth.setRoom(Infinity, 0.5), RangeError);
+  assert.throws(() => synth.setRoom(0.8, -1), RangeError);
+  assert.ok(synth.roomChangeReady());
+  synth.setRoom(0.96, 0.28);
+  const bytes = synth.exportSongWav(false);
+  const frames = Math.ceil((0.125 + 4) * rate);
+  assert.equal(bytes.length, 44 + frames * 4);
+  const pcm = new DataView(bytes.buffer, bytes.byteOffset + 44);
+  synth.seqPlay();
+  assert.throws(() => synth.setRoom(0.25, 0.54), /Stop playback/);
+  const left = new Float32Array(frames);
+  const right = new Float32Array(frames);
+  synth.renderPlanar(left, right);
+  assert.equal(synth.seqIsPlaying(), false);
+  for (let i = 0; i < frames; i++) {
+    assert.ok(Math.abs(pcm.getInt16(4 * i, true) - left[i] * 32767) <= 1);
+    assert.ok(Math.abs(pcm.getInt16(4 * i + 2, true) - right[i] * 32767) <= 1);
+  }
+  const energy = (audio, start, end) => audio.subarray(start * rate, end * rate)
+    .reduce((sum, v) => sum + v * v, 0);
+  const late = energy(left, 0.8, 1.4);
+  assert.ok(late > 1e-6 && energy(left, 3.9, 4.1) < late * 1e-4);
+  assert.ok(synth.roomChangeReady());
+  synth.setRoom(0.25, 0.54);
+  synth.seqPlay();
+  synth.renderPlanar(left, right);
+  assert.ok(energy(left, 0.8, 1.4) < late * 0.5);
+  synth.seqPlay();
+  synth.renderPlanar(left.subarray(0, rate * 0.3), right.subarray(0, rate * 0.3));
+  synth.seqStop();
+  assert.equal(synth.roomChangeReady(), false);
+  assert.throws(() => synth.setRoom(0.78, 0.38), /Stop playback/);
+});
+
+test("offline worker keeps the chosen hall, normalized headroom and source format", async (t) => {
+  // Run the module worker entry point with a local message port on Node.
+  const synth = await synthFor(t);
+  const input = {
+    sampleRate: synth.sampleRate, wasm, room: [0.25, 0.54],
+    gain: 0.65, reverb: 0.83, chorus: 0.1,
+    score: "session 1\ntrack bell 0 0:5 reverb=98\nnote 0 0.5 C4 120",
+  };
+  let result;
+  globalThis.self = { postMessage(data) { result = data; } };
+  t.after(() => { delete globalThis.self; });
+  await import("../../web/render-worker.js");
+  await self.onmessage({ data: input });
+  assert.ok(result.wav, result.error);
+  synth.setRoom(...input.room);
+  synth.setMasterGain(input.gain);
+  synth.setReverbMix(input.reverb);
+  synth.setChorusMix(input.chorus);
+  synth.loadScore(input.score);
+  assert.deepEqual(result.wav, synth.exportSongWav(true));
+  const pcm = new Int16Array(result.wav.buffer, result.wav.byteOffset + 44);
+  const peak = pcm.reduce((highest, sample) => Math.max(highest, Math.abs(sample)), 0) / 32767;
+  assert.ok(peak > 0.1 && peak <= 10 ** (-1.5 / 20) + 1 / 32767);
+  // A one-beat note in format 0. An imported MIDI file supersedes the text.
+  const midi = new Uint8Array([
+    77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+    77, 84, 114, 107, 0, 0, 0, 12,
+    0, 144, 60, 90, 96, 128, 60, 0, 0, 255, 47, 0,
+  ]);
+  await self.onmessage({ data: { ...input, midi, score: "invalid" } });
+  assert.ok(result.wav, result.error);
+  assert.ok(synth.loadSmf(midi) > 0);
+  assert.deepEqual(result.wav, synth.exportSongWav(true));
+  await self.onmessage({ data: { ...input, score: "session 1\ninvalid" } });
+  assert.ok(result.error && !result.wav);
+});
+
+test("the concert score loads into the editor for offline audition without starting audio", async (t) => {
+  const synth = await synthFor(t);
+  const app = Object.create(SoundHallStudioApp.prototype);
+  let click;
+  const button = {
+    disabled: true, classList: { toggle() {} },
+    addEventListener(event, fn) { if (event === "click") click = fn; },
+  };
+  Object.assign(app, {
+    demoButtons: [button], elScoreTextarea: { value: "in progress" },
+    importedMidi: new Uint8Array(4), scoreDirty: false, setScoreStatus() {},
+  });
+  t.mock.method(globalThis, "fetch", async url => ({ ok: true, text: () => readFile(url, "utf8") }));
+  await app.prepareConcertScore(button);
+  assert.equal(button.disabled, false);
+  assert.equal(app.elScoreTextarea.value, "in progress");
+  click();
+  assert.equal(app.scoreDirty, true);
+  assert.equal(app.importedMidi, null);
+  const seconds = synth.loadScore(app.elScoreTextarea.value);
+  assert.ok(seconds > 98 && seconds < 99, synth.lastError());
+  assert.equal(synth.seqIsPlaying(), false);
+});

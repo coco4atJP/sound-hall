@@ -20,8 +20,9 @@ const HELP: &str = r#"sound-hall agent list
 sound-hall agent patch BANK:PROGRAM [key=value ...]
 sound-hall agent check INPUT [--events] [--solo ID]
 sound-hall agent render INPUT [-o take.wav] [--float] [--sample-rate 48000]
-    [--solo ID] [--from SEC] [--until SEC] [--tail 2.5] [--voices 96]
-    [--reverb 0.3] [--chorus MIX] [--master transparent|gentle|limiter]
+    [--solo ID] [--from SEC] [--until SEC] [--tail 4] [--voices 96]
+    [--room-size 0.78] [--damp 0.38] [--reverb 0.48] [--chorus MIX]
+    [--master transparent|gentle|limiter]
     [--target-lufs LUFS] [--peak-db DBTP]
 INPUT is .shp, .shs, .mid or '-' for stdin. Without -o, render only returns measurements.
 Example session (see docs/agent.md):
@@ -264,7 +265,9 @@ struct Options<'a> {
     tail: f64,
     target: Option<f64>,
     peak: Option<f64>,
-    reverb: f32,
+    reverb: Option<f32>,
+    size: Option<f32>,
+    damp: Option<f32>,
     chorus: Option<f32>,
     master: MasterDynamics,
     events: bool,
@@ -280,10 +283,12 @@ impl<'a> Options<'a> {
             float: false,
             from: 0.0,
             until: None,
-            tail: 2.5,
+            tail: sound_hall_core::DEFAULT_TAIL_SECONDS,
             target: None,
             peak: None,
-            reverb: 0.3,
+            reverb: None,
+            size: None,
+            damp: None,
             chorus: None,
             master: MasterDynamics::default(),
             events: false,
@@ -326,7 +331,9 @@ impl<'a> Options<'a> {
                 "--tail" => o.tail = num(value()?, 0.1, 60.0)?,
                 "--target-lufs" => o.target = Some(num(value()?, -70.0, 0.0)?),
                 "--peak-db" => o.peak = Some(num(value()?, -24.0, 0.0)?),
-                "--reverb" => o.reverb = num(value()?, 0.0, 1.0)? as f32,
+                "--reverb" => o.reverb = Some(num(value()?, 0.0, 1.0)? as f32),
+                "--room-size" => o.size = Some(num(value()?, 0.1, 0.96)? as f32),
+                "--damp" => o.damp = Some(num(value()?, 0.0, 0.95)? as f32),
                 "--chorus" => o.chorus = Some(num(value()?, 0.0, 1.0)? as f32),
                 "--master" => {
                     o.master = match value()? {
@@ -362,7 +369,15 @@ fn bounce(s: Session, o: Options<'_>) -> Result<String, String> {
     }
     let mut engine = SoundHallEngine::with_polyphony(o.sr as f32, o.voices);
     engine.set_master_dynamics(o.master);
-    engine.set_reverb_mix(o.reverb);
+    if o.size.is_some() || o.damp.is_some() {
+        engine.set_room(
+            o.size.unwrap_or(engine.room_size()),
+            o.damp.unwrap_or(engine.room_damp()),
+        );
+    }
+    if let Some(mix) = o.reverb {
+        engine.set_reverb_mix(mix);
+    }
     if let Some(mix) = o.chorus {
         engine.set_chorus_mix(mix);
     }
@@ -391,6 +406,20 @@ fn bounce(s: Session, o: Options<'_>) -> Result<String, String> {
             *v = (*v * 32767.0).round() / 32767.0;
         }
     }
+    // Largest adjacent-sample change, per channel. A useful audition
+    // location for clicks, though a percussion hit can also be the maximum.
+    // Exclude the splice from silence on cropped takes.
+    let mut step = 0.0_f32;
+    let mut step_at = None;
+    for (i, pair) in samples.as_chunks::<2>().0.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]];
+        let delta = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+        if delta > step {
+            step = delta;
+            step_at = Some(from + i + 1);
+        }
+    }
+    let step_at = step_at.map_or_else(|| "null".into(), |i| i.to_string());
     let report = analyze(samples, o.sr);
     if let Some(path) = o.out {
         let mut writer = BufWriter::new(
@@ -409,7 +438,11 @@ fn bounce(s: Session, o: Options<'_>) -> Result<String, String> {
         .map_or_else(|| "null".into(), |p| quote(&p.to_string_lossy()));
     let format = if o.float { "float32" } else { "pcm16" };
     Ok(format!(
-        r#"{{"output":{output},"format":"{format}","start_frame":{from},"gain_db":{gain_db},"peak_capped":{capped},"limiter_min_gain":{},"limiter_active_fraction":{},"audio":{}}}"#,
+        r#"{{"output":{output},"format":"{format}","start_frame":{from},"gain_db":{gain_db},"peak_capped":{capped},"hall":{{"size":{},"damp":{},"mix":{},"tail_seconds":{}}},"max_step":{step},"max_step_frame":{step_at},"limiter_min_gain":{},"limiter_active_fraction":{},"audio":{}}}"#,
+        engine.room_size(),
+        engine.room_damp(),
+        engine.reverb_mix(),
+        o.tail,
         engine.limiter_min_gain(),
         engine.limiter_active_fraction(),
         report.to_json()

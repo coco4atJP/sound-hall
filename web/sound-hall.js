@@ -142,6 +142,20 @@ export class SoundHallWasm {
     this.exports.sh_set_reverb_mix(this.ptr, mix);
   }
 
+  roomChangeReady() {
+    return !!this.ptr && this.exports.sh_room_change_ready(this.ptr) !== 0;
+  }
+
+  /** Prepare a hall while stopped, never from an audio callback. */
+  setRoom(size, damp) {
+    if (!this.ptr) throw new Error("SoundHallWasm is disposed");
+    if (!Number.isFinite(size) || size < 0.1 || size > 0.96 ||
+        !Number.isFinite(damp) || damp < 0 || damp > 0.95) {
+      throw new RangeError("Expected room size 0.10..0.96 and damping 0..0.95");
+    }
+    if (!this.exports.sh_set_room(this.ptr, size, damp)) throw new Error(this.lastError());
+  }
+
   setChorusMix(mix) {
     if (!this.ptr) return;
     this.exports.sh_set_chorus_mix(this.ptr, mix);
@@ -265,6 +279,8 @@ export class SoundHallWasm {
     return this.exports.sh_channel_last_note(this.ptr, ch & 0x0f);
   }
 
+  /** Render the score plus four seconds of tail. Normalization targets −16 LUFS
+   * under a −1.5 dBTP estimated ceiling. Pass false for the live mix level. */
   exportSongWav(normalize = true) {
     if (!this.ptr) return null;
     const len = this.exports.sh_render_song_wav(this.ptr, normalize ? 1 : 0);

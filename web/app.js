@@ -1,5 +1,11 @@
 import { SoundHallWasm } from "./sound-hall.js";
 
+const ROOMS = {
+  chamber: [0.25, 0.54],
+  concert: [0.78, 0.38],
+  symphonic: [0.96, 0.28],
+};
+
 /** Complete 128 General MIDI Melodic Preset Catalog */
 const GM_PRESETS = [
   // 0-7 Piano
@@ -671,6 +677,8 @@ export class SoundHallStudioApp {
 
     this.sliderVolume = document.getElementById("slider-volume");
     this.valVolume = document.getElementById("val-volume");
+    this.hallRoom = document.getElementById("hall-room");
+    this.room = this.hallRoom.value;
     this.sliderReverb = document.getElementById("slider-reverb");
     this.valReverb = document.getElementById("val-reverb");
     this.sliderChorus = document.getElementById("slider-chorus");
@@ -695,6 +703,11 @@ export class SoundHallStudioApp {
     this.valTimeline = document.getElementById("val-timeline");
     this.inputFileImport = document.getElementById("file-import");
     this.elBtnExportWav = document.getElementById("btn-export-wav");
+    this.elBtnRender = document.getElementById("btn-render-preview");
+    this.take = document.getElementById("rendered-take");
+    this.takeLabel = document.getElementById("take-label");
+    this.player = document.getElementById("take-player");
+    this.takeDownload = document.getElementById("take-download");
 
     this.elChannelMatrix = document.getElementById("channel-matrix");
     this.elScoreStatus = document.getElementById("score-status");
@@ -758,9 +771,7 @@ export class SoundHallStudioApp {
       offlineSynth = await this.createSynth(44100);
       // The live synth (or another completed preload) may have won the race.
       if (this.synth || this.audioCtx) return;
-      offlineSynth.setMasterGain(Number(this.sliderVolume.value) / 100);
-      offlineSynth.setReverbMix(Number(this.sliderReverb.value) / 100);
-      offlineSynth.setChorusMix(Number(this.sliderChorus.value) / 100);
+      this.applyAcoustics(offlineSynth);
       offlineSynth.loadScore(this.elScoreTextarea.value);
       this.synth = offlineSynth;
       offlineSynth = null;
@@ -793,9 +804,7 @@ export class SoundHallStudioApp {
         const sr = ctx.sampleRate;
         nextSynth = await this.createSynth(sr);
         this.applySelectedPreset(nextSynth);
-        nextSynth.setMasterGain(Number(this.sliderVolume.value) / 100);
-        nextSynth.setReverbMix(Number(this.sliderReverb.value) / 100);
-        nextSynth.setChorusMix(Number(this.sliderChorus.value) / 100);
+        this.applyAcoustics(nextSynth);
         const score = this.elScoreTextarea.value;
         if (score.trim()) nextSynth.loadScore(score);
 
@@ -805,7 +814,9 @@ export class SoundHallStudioApp {
         const timeDomainBuf = new Float32Array(analyser.fftSize);
         const freqDomainBuf = new Uint8Array(analyser.frequencyBinCount);
 
-        scriptNode = ctx.createScriptProcessor(512, 0, 2);
+        // Leave more scheduling margin than a 512-frame main-thread callback
+        // when many instruments enter together. Full mixes can render off-thread.
+        scriptNode = ctx.createScriptProcessor(1024, 0, 2);
         scriptNode.onaudioprocess = (ev) => {
           const outL = ev.outputBuffer.getChannelData(0);
           const outR = ev.outputBuffer.getChannelData(1);
@@ -1213,6 +1224,7 @@ export class SoundHallStudioApp {
     });
 
     this.elBtnPanic.addEventListener("click", () => {
+      this.player.pause();
       this.userHeldNotes.clear();
       this.kbHeldNotes.clear();
       if (this.synth) {
@@ -1233,6 +1245,17 @@ export class SoundHallStudioApp {
       this.elBtnSustain.textContent = `Sustain (CC64): ${this.sustainOn ? "ON" : "OFF"}`;
       await this.ensureAudioStarted();
       this.synth.controlChange(0, 64, this.sustainOn ? 127 : 0);
+    });
+
+    this.hallRoom.addEventListener("change", () => {
+      try {
+        if (this.audioInitPromise) throw new Error("エンジンの起動後に会場を選択してください。");
+        this.synth?.setRoom(...ROOMS[this.hallRoom.value]);
+        this.room = this.hallRoom.value;
+      } catch (err) {
+        this.hallRoom.value = this.room;
+        this.setScoreStatus(false, err.message);
+      }
     });
 
     // Sliders
@@ -1300,6 +1323,13 @@ export class SoundHallStudioApp {
 
     // Demo Buttons
     for (const btn of this.demoButtons) {
+      // The large orchestral example is a single editable source shared
+      // with the CLI. Load its score without auto-starting a dense live
+      // performance. Preview can run in the offline worker on slower devices.
+      if (btn.dataset.demo === "tide") {
+        this.prepareConcertScore(btn);
+        continue;
+      }
       btn.addEventListener("click", async () => {
         const idx = Number(btn.dataset.demo);
         for (const b of this.demoButtons) b.classList.toggle("active", b === btn);
@@ -1308,8 +1338,9 @@ export class SoundHallStudioApp {
         const dur = this.synth.loadScore(DEMO_SCORES[idx]);
         if (dur >= 0) {
           this.scoreDirty = false;
+          this.importedMidi = null;
           this.setScoreStatus(true, `Loaded demo (${dur.toFixed(1)}s)`);
-          this.synth.seqPlay();
+          this.playLive();
           this.updatePlayButtonLabel(true);
         } else {
           this.scoreDirty = true;
@@ -1326,12 +1357,14 @@ export class SoundHallStudioApp {
         this.updatePlayButtonLabel(false);
       } else {
         if (!this.ensureCurrentScore()) return;
-        this.synth.seqPlay();
+        this.playLive();
         this.updatePlayButtonLabel(true);
       }
     });
 
     this.elBtnSeqStop.addEventListener("click", () => {
+      this.player.pause();
+      if (this.player.src) this.player.currentTime = 0;
       if (this.synth) {
         this.synth.seqStop();
       }
@@ -1387,38 +1420,11 @@ export class SoundHallStudioApp {
       if (file) await this.importFile(file);
     });
 
-    // WAV Export
-    this.elBtnExportWav.addEventListener("click", async () => {
-      if (this.elBtnExportWav.disabled) return;
-      if (!this.synth) await this.preloadWasm();
-      if (!this.ensureCurrentScore()) return;
-      const prevText = this.elBtnExportWav.textContent;
-      this.elBtnExportWav.disabled = true;
-      this.elBtnExportWav.textContent = "⏳ Rendering WAV...";
-      setTimeout(() => {
-        try {
-          const wavBytes = this.synth.exportSongWav(true);
-          if (!wavBytes) {
-            this.setScoreStatus(false, this.synth.lastError() || "WAV export failed");
-            return;
-          }
-          const blob = new Blob([wavBytes], { type: "audio/wav" });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = "sound-hall-export.wav";
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(url);
-          this.setScoreStatus(true, `Exported WAV (${(wavBytes.length / 1024).toFixed(0)} KB)`);
-        } catch (err) {
-          this.setScoreStatus(false, `WAV export error: ${err.message}`);
-        } finally {
-          this.elBtnExportWav.textContent = prevText;
-          this.elBtnExportWav.disabled = false;
-        }
-      }, 20);
+    this.elBtnExportWav.addEventListener("click", () => this.renderTake(false));
+    this.elBtnRender.addEventListener("click", () => this.renderTake(true));
+    this.player.addEventListener("play", () => {
+      if (this.synth?.seqIsPlaying()) this.synth.seqPause();
+      this.updatePlayButtonLabel(false);
     });
 
     // Tabs: Piano vs Drums
@@ -1472,7 +1478,7 @@ export class SoundHallStudioApp {
 
     window.addEventListener("keydown", async (ev) => {
       const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || ev.metaKey || ev.ctrlKey || ev.altKey) {
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || ev.metaKey || ev.ctrlKey || ev.altKey) {
         return;
       }
       if (ev.repeat) return;
@@ -1505,6 +1511,94 @@ export class SoundHallStudioApp {
     });
   }
 
+  acoustics() {
+    return {
+      room: ROOMS[this.room ?? "concert"],
+      gain: Number(this.sliderVolume.value) / 100,
+      reverb: Number(this.sliderReverb.value) / 100,
+      chorus: Number(this.sliderChorus.value) / 100,
+    };
+  }
+
+  applyAcoustics(synth) {
+    const { room, gain, reverb, chorus } = this.acoustics();
+    synth.setRoom(...room);
+    synth.setMasterGain(gain);
+    synth.setReverbMix(reverb);
+    synth.setChorusMix(chorus);
+  }
+
+  // Send a snapshot. Later edits and live key presses must leave this take intact.
+  async prepareConcertScore(btn) {
+    try {
+      const res = await fetch(new URL("./scores/tide_of_stars.shp", import.meta.url));
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const score = await res.text();
+      if (!/^session 1\s/.test(score)) throw new Error("Invalid session");
+      btn.addEventListener("click", () => {
+        for (const b of this.demoButtons) b.classList.toggle("active", b === btn);
+        this.elScoreTextarea.value = score;
+        this.scoreDirty = true;
+        this.importedMidi = null;
+        this.setScoreStatus(true, "星の潮 · 「試聴用に合成」で全曲を先に書き出せます");
+      });
+      btn.disabled = false;
+    } catch (err) {
+      btn.title = `楽譜を読み込めませんでした (${err.message})`;
+    }
+  }
+
+  async renderTake(preview) {
+    if (this.elBtnExportWav.disabled) return;
+    const button = preview ? this.elBtnRender : this.elBtnExportWav;
+    const label = button.textContent;
+    this.elBtnExportWav.disabled = this.elBtnRender.disabled = true;
+    button.textContent = "合成中…";
+    let worker;
+    try {
+      if (!this.synth) await this.preloadWasm();
+      if (!this.synth) throw new Error("Audio engine is not available");
+      // The worker validates edits. Reloading the score on the live synth here
+      // would silence a currently playing take, even for a successful edit.
+      const midi = this.scoreDirty ? null : this.importedMidi;
+      const roomName = this.hallRoom.selectedOptions[0].textContent;
+      worker = new Worker(new URL("./render-worker.js", import.meta.url), { type: "module" });
+      const bytes = await new Promise((resolve, reject) => {
+        worker.onerror = (ev) => reject(new Error(ev.message || "Worker startup failed"));
+        worker.onmessageerror = () => reject(new Error("Invalid WAV response"));
+        worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.wav);
+        worker.postMessage({
+          wasm: this.wasmBytes, sampleRate: this.synth.sampleRate,
+          midi, score: midi ? null : this.elScoreTextarea.value,
+          ...this.acoustics(),
+        });
+      });
+      const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+      if (preview) {
+        this.player.pause();
+        if (this.player.src) URL.revokeObjectURL(this.player.src);
+        this.takeLabel.textContent = `合成済みの音源 · ${roomName}`;
+        this.player.src = this.takeDownload.href = url;
+        this.take.hidden = false;
+      } else {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "sound-hall-export.wav";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      this.setScoreStatus(true, `WAV · ${(bytes.length / 1024).toFixed(0)} KB`);
+    } catch (err) {
+      this.setScoreStatus(false, `WAV export error: ${err.message}`);
+    } finally {
+      worker?.terminate();
+      button.textContent = label;
+      this.elBtnExportWav.disabled = this.elBtnRender.disabled = false;
+    }
+  }
+
   // Never silently play/export a previous take after a failed edit. A MIDI
   // import remains current until the user actually changes the text.
   ensureCurrentScore() {
@@ -1523,9 +1617,10 @@ export class SoundHallStudioApp {
       return false;
     }
     this.scoreDirty = false;
+    this.importedMidi = null;
     this.setScoreStatus(true, `Compiled OK (${dur.toFixed(1)}s)`);
     if (autoPlay) {
-      this.synth.seqPlay();
+      this.playLive();
       this.updatePlayButtonLabel(true);
     }
     this.updateTimelineReadout();
@@ -1543,8 +1638,9 @@ export class SoundHallStudioApp {
         return;
       }
       this.scoreDirty = false;
+      this.importedMidi = buf;
       this.setScoreStatus(true, `Loaded MIDI: ${file.name} (${dur.toFixed(1)}s)`);
-      this.synth.seqPlay();
+      this.playLive();
       this.updatePlayButtonLabel(true);
     } else {
       const text = await file.text();
@@ -1558,6 +1654,11 @@ export class SoundHallStudioApp {
     this.elScoreStatus.className = ok ? "score-status-ok" : "score-status-err";
   }
 
+  playLive() {
+    this.player?.pause();
+    this.synth.seqPlay();
+  }
+
   updatePlayButtonLabel(playing) {
     this.elBtnSeqPlay.textContent = playing ? "⏸ 一時停止 (Pause)" : "▶ 再生 (Play)";
   }
@@ -1566,7 +1667,9 @@ export class SoundHallStudioApp {
     if (!this.synth) return;
     const pos = this.synth.seqPositionSec();
     const dur = this.synth.seqDurationSec();
-    this.valTimeline.textContent = `${formatTime(pos)} / ${formatTime(dur)}`;
+    this.valTimeline.textContent = pos > dur
+      ? `${formatTime(dur)} · 余韻 +${(pos - dur).toFixed(1)}s`
+      : `${formatTime(pos)} / ${formatTime(dur)}`;
     if (!this.isTimelineScrubbing) {
       const permille = dur > 0.001 ? Math.min(1000, Math.round((pos / dur) * 1000)) : 0;
       this.sliderTimeline.value = String(permille);
@@ -1617,6 +1720,7 @@ export class SoundHallStudioApp {
       const voices = this.synth.activeVoices();
       this.elStatusVoices.textContent = `${voices} / 64`;
 
+      this.hallRoom.disabled = !!this.audioInitPromise || !this.synth.roomChangeReady();
       const playing = this.synth.seqIsPlaying();
       this.updatePlayButtonLabel(playing);
       this.updateTimelineReadout();

@@ -62,7 +62,7 @@ play light 28 transpose=-2
 note 32 2.4 F#4,A4,C#5,G#5 73
 
 # The same shape, but an eighth late, a register below, and a different spectrum.
-track trace 1 0:5 volume=68 pan=93 reverb=78 chorus=49
+track trace 1 0:5 volume=68 pan=93 reverb=78 chorus=49 depth=38
 patch op2.ratio=3.015 op2.level=0.17 op4.level=0.07 attack=0.009 release=0.46
 curve pan 0=97 8=86 17=36 24=100 34=68
 play light 0.5 transpose=-12
@@ -88,7 +88,7 @@ play current 24 transpose=-4
 play current 28 transpose=-2
 note 32 2.7 F#2 96
 
-track air 3 0:89 volume=80 pan=67 reverb=57 chorus=47
+track air 3 0:89 volume=80 pan=67 reverb=57 chorus=47 depth=24
 patch cutoff_hz=840 unison_voices=5 unison_detune_cents=18 osc2_level=0.2 sub_level=0
 patch attack=0.21 release=0.82 lfo_rate=0.32 lfo_filter_amt=104
 curve timbre 0=23 4=60 8=49 11.5=72 15.96=35 16=22 23.85=83 24=53 31=72 34=25
@@ -104,11 +104,11 @@ note 28 1.9 A3,B3,C#4,F#4 75
 note 30 1.88 G#3,B3,D4,F#4 79
 note 32 2.9 A3,C#4,E4,G#4 72
 
-track pulse 4 0:80 volume=86 pan=69 reverb=44 chorus=24 bend_range=7
+track pulse 4 0:80 volume=86 pan=69 reverb=51 chorus=24 bend_range=7
 patch osc1_wave=4 osc1_width=0.29 osc2_wave=1 osc2_level=0.51 sub_level=0.09
 patch resonance_q=0.88 lfo_depth_cents=3 cutoff_hz=1150 filter_env_amt=260 release=0.22
 curve timbre 7=36 12=62 15=52 20=39 23=62 27=73 30=51 33=38
-curve bend 7.74=-200 7.87=0 10=0 10.27=100 10.44=0 14=0 15.39=-118 15.7=0 23.78=-500 24.09=0 30=0 31.35=185 31.6=0
+curve bend 7.74=-200 7.87=0 10=0 10.27=100 10.44=0 15.06=0 15.39=-85 15.7=0 23.48=0 23.76=-500 24.09=0 31.13=0 31.35=145 31.6=0
 note 7.75 0.19 E5 76
 note 8 1.35 C#5 101
 note 9.53 0.32 B4 89
@@ -131,7 +131,7 @@ note 29.5 0.31 A4 83
 note 30 1.56 G#4 101
 note 32 1.87 F#4 84
 
-track beat 9 drums volume=99 reverb=15
+track beat 9 drums volume=94 reverb=20
 note 3.51 0.1 42 44
 note 3.76 0.1 42 62
 play grid 4 repeat=3

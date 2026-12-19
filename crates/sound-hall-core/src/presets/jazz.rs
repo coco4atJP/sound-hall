@@ -436,7 +436,7 @@ pub static JAZZ_PRESETS: [PresetMetadata; JAZZ_COUNT] = [
         "Harmon Mute Trumpet",
         "ハーマン・ミュート・トランペット",
         GmFamily::Brass,
-        8.71,
+        4.00,
         0.30,
         0.0,
         (52, 92),

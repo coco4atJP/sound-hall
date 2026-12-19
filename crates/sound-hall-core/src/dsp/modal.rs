@@ -55,6 +55,8 @@ pub struct ModalBank {
     exc_pos: usize,
     exc_len: usize,
     exc_norm: f32,
+    pitched_hardness: Option<f32>,
+    inv_sigma: f32,
     noise_amt: f32,
     rng: Rng,
     // Optional tremolo (e.g. vibraphone motor)
@@ -136,6 +138,8 @@ impl ModalBank {
             exc_pos: 0,
             exc_len,
             exc_norm,
+            pitched_hardness: None,
+            inv_sigma: 0.0,
             noise_amt: noise_amt.clamp(0.0, 1.0),
             rng: Rng::new(seed),
             tremolo_lfo: PolyBlepOsc::new(seed ^ 0xA5A5),
@@ -144,6 +148,73 @@ impl ModalBank {
         };
         bank.update_coeffs(freq, sr);
         bank
+    }
+
+    /// Tuned bars and tines. Drum heads retain the normal half-sine contact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_pitched(
+        modes: &[ModeSpec],
+        freq: f32,
+        sr: f32,
+        velocity: f32,
+        strike_position: f32,
+        mallet_hardness: f32,
+        noise_amt: f32,
+        tremolo_hz: f32,
+        tremolo_depth: f32,
+        seed: u64,
+    ) -> Self {
+        let mut bank = Self::new_with_strike(
+            modes,
+            freq,
+            sr,
+            velocity,
+            strike_position,
+            mallet_hardness,
+            noise_amt,
+            tremolo_hz,
+            tremolo_depth,
+            seed,
+        );
+        // Chimes with a subharmonic hum mode have their level calibrated
+        // to a slower hammer and a prime well above the lowest resonance.
+        // Normalizing a narrower mallet to the hum would overdrive the prime.
+        if modes.first().is_none_or(|mode| mode.ratio < 1.0) {
+            return bank;
+        }
+        bank.pitched_hardness = Some(mallet_hardness);
+        bank.prepare_mallet(mallet_hardness);
+        bank
+    }
+
+    /// A contact lasting exactly 0.6 cycles puts the wood modes at 4× and
+    /// 9.2× near two spectral zeros of a half-sine. A Gaussian force pulse
+    /// rolls off smoothly and keeps responding to touch in the upper register.
+    fn prepare_mallet(&mut self, hardness: f32) {
+        let h = (hardness * (0.55 + 0.45 * self.velocity)).clamp(0.0, 1.0);
+        let fundamental = (self.cached_freq * self.specs[0].ratio).max(20.0);
+        // Width in cycles controls the spectral tilt. Limit the width in
+        // seconds for bass notes so the hammer does not linger on the bar.
+        let cycles = 0.085 - 0.061 * h;
+        let seconds = 0.00085 - 0.00060 * h;
+        let sigma = (self.cached_sr / (fundamental / cycles).hypot(1.0 / seconds)).max(0.55);
+        self.inv_sigma = sigma.recip();
+        self.exc_len = (8.0 * sigma).ceil() as usize;
+        // Normalize the sampled, symmetric pulse at the lowest mode. Using
+        // its actual discrete response also covers very short contacts.
+        let w = TAU * (fundamental / self.cached_sr).min(0.45);
+        let mut response = 0.0;
+        for i in 0..self.exc_len {
+            let offset = i as f32 - (self.exc_len - 1) as f32 * 0.5;
+            response += self.mallet_force(offset) * (w * offset).cos();
+        }
+        self.exc_norm = self.velocity / response.max(0.5);
+    }
+
+    #[inline]
+    fn mallet_force(&self, offset: f32) -> f32 {
+        let z = offset * self.inv_sigma;
+        (-0.5 * z * z).exp()
     }
 
     pub fn update_coeffs(&mut self, freq: f32, sr: f32) {
@@ -253,6 +324,10 @@ impl ModalBank {
         let sr = self.cached_sr;
         self.cached_freq = -1.0;
         self.update_coeffs(freq, sr);
+        if let Some(hardness) = self.pitched_hardness {
+            self.prepare_mallet(hardness);
+            return;
+        }
         let f_t =
             freq.max(20.0) * self.specs[0].ratio * self.exc_len as f32 / self.cached_sr.max(8000.0);
         self.exc_norm = Self::pulse_norm(self.exc_len, self.velocity, f_t);
@@ -264,11 +339,16 @@ impl ModalBank {
         self.update_coeffs(freq, sr);
 
         let exc = if self.exc_pos < self.exc_len {
-            let t = (self.exc_pos as f32 + 0.5) / self.exc_len as f32;
-            let pulse = (PI * t).sin() * self.exc_norm;
             let noise = self.rng.next_f32_bipolar() * self.noise_amt * self.exc_norm * 0.45;
+            let force = if self.pitched_hardness.is_some() {
+                let offset = self.exc_pos as f32 - (self.exc_len - 1) as f32 * 0.5;
+                self.mallet_force(offset) * (self.exc_norm + noise)
+            } else {
+                let t = (self.exc_pos as f32 + 0.5) / self.exc_len as f32;
+                (PI * t).sin() * self.exc_norm + noise
+            };
             self.exc_pos += 1;
-            pulse + noise
+            force
         } else {
             0.0
         };
@@ -369,6 +449,86 @@ mod tests {
             im -= x * win * ang.sin();
         }
         (re * re + im * im).sqrt()
+    }
+
+    #[test]
+    fn pitched_mallet_changes_bar_partials_without_shifting_fundamental_level() {
+        use crate::{get_preset, SynthEngineKind};
+        let SynthEngineKind::ModalPercussion(bar) = get_preset(12).patch else {
+            panic!("expected a modal marimba");
+        };
+        for (sr, freq) in [(22050.0, 330.0), (48000.0, 660.0), (96000.0, 990.0)] {
+            let measure = |hardness| {
+                let mut bank = ModalBank::new_pitched(
+                    bar.modes,
+                    freq,
+                    sr,
+                    0.78,
+                    bar.strike_position,
+                    hardness,
+                    0.0,
+                    0.0,
+                    0.0,
+                    7,
+                );
+                let signal = render_bank(&mut bank, freq, sr, (sr * 0.075) as usize);
+                let main = dft_mag(&signal, sr, freq);
+                (main, dft_mag(&signal, sr, 4.0 * freq) / main)
+            };
+            let (main, wood) = measure(bar.mallet_hardness);
+            let (hard_main, hard_wood) = measure(0.98);
+            assert!(wood > 0.02 && wood < 0.18, "{freq} Hz, 4× ratio {wood}");
+            assert!(hard_wood > 1.55 * wood, "{wood} -> {hard_wood}");
+            assert!((hard_main / main - 1.0).abs() < 0.025);
+        }
+    }
+
+    #[test]
+    fn pitched_chime_preserves_the_hammer_level_above_the_hum_mode() {
+        use crate::{get_preset, SynthEngineKind};
+        let SynthEngineKind::ModalPercussion(chime) = get_preset(14).patch else {
+            panic!("expected modal tubular bells");
+        };
+        let mut bank = ModalBank::new_pitched(
+            chime.modes,
+            660.0,
+            48000.0,
+            0.75,
+            chime.strike_position,
+            chime.mallet_hardness,
+            chime.noise_amt,
+            0.0,
+            0.0,
+            7,
+        );
+        let signal = render_bank(&mut bank, 660.0, 48000.0, 7200);
+        let level = rms(&signal);
+        assert!((0.04..0.26).contains(&level), "chime level {level}");
+    }
+
+    #[test]
+    fn pitched_restrike_tracks_new_strength_and_sample_rate() {
+        let modes = [ModeSpec::new(1.0, 1.0, 0.20), ModeSpec::new(4.0, 0.35, 0.1)];
+        let mut bank = ModalBank::new_pitched(
+            &modes,
+            440.0,
+            48000.0,
+            0.95,
+            STRIKE_CENTER,
+            0.85,
+            0.0,
+            0.0,
+            0.0,
+            5,
+        );
+        let fast = bank.exc_len;
+        bank.re_excite(0.3);
+        assert!(bank.exc_len > fast);
+        let soft = bank.exc_len;
+        bank.update_coeffs(440.0, 96000.0);
+        bank.re_excite(0.3);
+        assert!(bank.exc_len.abs_diff(2 * soft) <= 1);
+        assert!(rms(&render_bank(&mut bank, 440.0, 96000.0, 4096)) > 0.05);
     }
 
     #[test]

@@ -104,6 +104,11 @@ pub struct PluckedStringModel {
     rng: Rng,
     exc_remaining: usize,
     exc_total: usize,
+    // Continue processing the excitation filters after the finger has left.
+    filter_tail: usize,
+    edge_samples: f32,
+    damper_gain: f32,
+    damper_k: f32,
     // Per-string individuality derived from the voice seed.
     detune_ratio: f32,
     damping_scale: f32,
@@ -300,6 +305,12 @@ impl PluckedStringModel {
             rng,
             exc_remaining: exc_total,
             exc_total,
+            filter_tail: 4 * exc_total,
+            edge_samples: (0.10 * period)
+                .min(sr * (0.0014 - 0.001 * hardness))
+                .max(1.0),
+            damper_gain: 1.0,
+            damper_k: 1.0 - (-1.0 / (0.002 * sr)).exp(),
             detune_ratio,
             damping_scale,
             sym_re: 0.0,
@@ -457,17 +468,37 @@ impl PluckedStringModel {
             let mut raw = 0.0_f32;
             if shape_active {
                 let prog = 1.0 - (self.exc_remaining as f32 / self.exc_total as f32);
-                // Start at the triangle's rising zero crossing so the onset is click-free
-                let x = wrap_phase(prog + beta * 0.5);
+                // Put the narrow, strong part of the pulse halfway through the
+                // excitation. The splice then crosses the low-force side of
+                // the string, even for a hard pick close to the bridge.
+                let x = wrap_phase(prog + 0.5 + beta * 0.5);
                 let tri = if x < beta {
                     x / beta
                 } else {
                     (1.0 - x) / (1.0 - beta)
                 };
-                let pulse = if x < beta { 1.0 - beta } else { -beta };
+                // A real finger has finite contact width. Round both edges
+                // of the velocity pulse, keeping its area and pick notches.
+                let width = (0.22 * beta).min(self.edge_samples / self.exc_total as f32);
+                let dist = ((prog - 0.5).abs() - beta * 0.5) / width;
+                let u = (0.5 - 0.5 * dist).clamp(0.0, 1.0);
+                let pulse = u * u * (3.0 - 2.0 * u) - beta;
                 let h = (self.hardness + 0.035 * self.exc_mod).clamp(0.05, 1.0);
                 let shape = (2.0 * tri - 1.0) * (1.0 - h) + pulse * 2.4 * h;
-                raw += shape * (1.0 - grit) + combed_noise * grit * friction;
+                // The force at either end of the one-period buffer is
+                // generally nonzero even where displacement crosses zero.
+                // Splice in the friction-only tail without a step.
+                let n = self.exc_remaining.min(self.exc_total - self.exc_remaining);
+                let u = (n as f32 / self.edge_samples).min(1.0);
+                let window = u * u * (3.0 - 2.0 * u);
+                let tail = 0.75 * (1.0 - contact_prog).powi(2);
+                let noise_window = if prog < 0.5 {
+                    window
+                } else {
+                    window + (1.0 - window) * tail
+                };
+                raw +=
+                    shape * window * (1.0 - grit) + combed_noise * grit * friction * noise_window;
             } else {
                 // Friction tail after the initial one-period state has filled the loop.
                 let tail = (1.0 - contact_prog).max(0.0);
@@ -487,6 +518,12 @@ impl PluckedStringModel {
             if self.contact_remaining > 0 {
                 self.contact_remaining -= 1;
             }
+        } else if self.filter_tail > 0 {
+            // Cutting the high-pass state here used to inject a broadband
+            // impulse, then recirculate it on every period of a bass note.
+            let lp = self.exc_lp.process_pole(0.0, self.exc_pole_end);
+            exc = (lp - self.exc_hp.process_pole(lp, self.exc_hp_pole)) * self.velocity * 0.55;
+            self.filter_tail -= 1;
         }
 
         let delayed = self.delay.read_frac(self.loop_delay);
@@ -517,7 +554,14 @@ impl PluckedStringModel {
             filtered = self.buzz_dc.process(filtered);
         }
 
-        let loop_val = soft_limit(filtered * self.loop_rho + exc);
+        if self.released {
+            // Move the damper onto the string over several ms, preserving
+            // continuity even if a note-off occurs at a waveform peak.
+            self.damper_gain += (self.loop_rho - self.damper_gain) * self.damper_k;
+        } else {
+            self.damper_gain = self.loop_rho;
+        }
+        let loop_val = soft_limit(filtered * self.damper_gain + exc);
         self.delay.write(loop_val);
 
         // Feed-forward sympathetic resonance: a lightly coupled, slightly detuned mode
@@ -555,9 +599,10 @@ fn violin_family_body(scale: f32, section: bool, sr: f32) -> InstrumentBody {
     let mut peaks = [(0.0_f32, 1.0_f32, 0.0_f32); 8];
     for (dst, &(f, q, g)) in peaks.iter_mut().zip(VIOLIN_BODY.iter()) {
         let fs = if f < 1000.0 { f * s } else { f * s.sqrt() };
-        // A section averages many bodies: broader, shallower resonances
+        // A section averages over different bridge resonances. Keep the
+        // lower body modes, but avoid stacking identical treble peaks.
         *dst = if section {
-            (fs, q * 0.55, g * 0.7)
+            (fs, q * 0.55, g * if f > 2000.0 { 0.52 } else { 0.7 })
         } else {
             (fs, q, g)
         };
@@ -573,6 +618,11 @@ struct BowPlayer {
     corner_lp: OnePoleLp,
     corner_lp2: OnePoleLp,
     vibrato: HumanVibrato,
+    rosin_lp: OnePoleLp,
+    noise: Rng,
+    pressure: f32,
+    stroke_phase: f32,
+    stroke_step: f32,
     detune: f32,
     onset_samples: f32,
     elapsed_samples: f32,
@@ -592,10 +642,8 @@ pub struct BowedStringModel {
     players: Vec<BowPlayer>,
     dc_l: DcBlocker,
     dc_r: DcBlocker,
-    rosin_lp: OnePoleLp,
     body_l: InstrumentBody,
     body_r: Option<InstrumentBody>,
-    rng: Rng,
     bow_pressure: f32,
     tilt_hz: f32,
     rosin_noise: f32,
@@ -647,17 +695,22 @@ impl BowedStringModel {
             let pan = if section { pan } else { 0.0 };
             let vib_rate = vibrato_rate * (0.93 + 0.14 * rng.next_f32_unipolar());
             let vib_delay = 0.16 + 0.18 * rng.next_f32_unipolar();
+            let mut noise = Rng::new(seed ^ (i as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
             players.push(BowPlayer {
                 osc: PolyBlepOsc::new(seed ^ ((i as u64 + 1) * 0x2545_F491))
                     .with_phase(if i == 0 { 0.0 } else { rng.next_f32_unipolar() }),
                 corner_lp: OnePoleLp::new(),
                 corner_lp2: OnePoleLp::new(),
-                vibrato: HumanVibrato::new(
-                    vib_rate,
-                    vib_delay,
-                    0.35,
-                    seed ^ ((i as u64 + 7) * 977),
-                ),
+                // The first random draw sets vibrato phase. Seeds that
+                // differ only in the low bits give identical first draws.
+                vibrato: HumanVibrato::new(vib_rate, vib_delay, 0.35, noise.next_u64()),
+                rosin_lp: OnePoleLp::new(),
+                pressure: 1.0 + 0.13 * noise.next_f32_bipolar(),
+                // Independent bow reversals on long notes. Start away from
+                // a reversal, so a short note gets only its written attack.
+                stroke_phase: 0.08 + 0.45 * noise.next_f32_unipolar(),
+                stroke_step: 1.0 / (sr * (2.4 + 1.5 * noise.next_f32_unipolar())),
+                noise,
                 detune,
                 onset_samples: onset,
                 elapsed_samples: 0.0,
@@ -666,20 +719,24 @@ impl BowedStringModel {
             });
         }
 
+        // Keep section unisons centered even as individual tuning varies.
+        let center = players.iter().map(|p| p.detune).sum::<f32>() / count as f32;
+        for p in &mut players {
+            p.detune /= center;
+        }
+
         Self {
-            delay: DelayLine::new(max_delay),
+            delay: DelayLine::new(if section { 16 } else { max_delay }),
             prev_loop: 0.0,
             players,
             dc_l: DcBlocker::with_cutoff(15.0, sr),
             dc_r: DcBlocker::with_cutoff(15.0, sr),
-            rosin_lp: OnePoleLp::new(),
             body_l: violin_family_body(body_scale, section, sr),
             body_r: if section {
                 Some(violin_family_body(body_scale, true, sr))
             } else {
                 None
             },
-            rng,
             bow_pressure: bow_pressure.clamp(0.1, 1.0),
             tilt_hz: 1500.0 + 5000.0 * brightness.clamp(0.1, 0.98),
             rosin_noise: rosin_noise.clamp(0.0, 0.5),
@@ -696,17 +753,29 @@ impl BowedStringModel {
         velocity: f32,
         vib_depth_cents: f32,
     ) -> (f32, f32) {
+        self.next_with_tilt(freq, sr, bow_env, velocity, vib_depth_cents, 1.0)
+    }
+
+    /// A multiplier on the corner frequency of the Helmholtz motion.
+    /// This changes contact tone continuously without resetting string phase.
+    #[inline]
+    pub(crate) fn next_with_tilt(
+        &mut self,
+        freq: f32,
+        sr: f32,
+        bow_env: f32,
+        velocity: f32,
+        vib_depth_cents: f32,
+        brightness: f32,
+    ) -> (f32, f32) {
         let sr = sr.max(8000.0);
         let freq = freq.clamp(18.0, 0.40 * sr);
 
         // Bow force/speed: harder bowing sharpens the Helmholtz corners (more brilliance)
         let dynamics = bow_env * (0.35 + 0.65 * velocity) * (0.6 + 0.4 * self.bow_pressure);
         let k = ((dynamics - 0.2) / 0.6).clamp(0.0, 1.0);
-        let corner_hz = (self.tilt_hz * (0.3 + 1.2 * k)).clamp(300.0, 0.45 * sr);
-        let corner_pole = OnePoleLp::coeff_from_cutoff(corner_hz, sr);
-
-        let white = self.rng.next_f32_bipolar();
-        let rosin_raw = self.rosin_lp.process_cutoff(white, 3200.0, sr);
+        let corner_hz = self.tilt_hz * brightness * (0.25 + 1.15 * k * k.sqrt());
+        let rosin_pole = OnePoleLp::coeff_from_cutoff(3200.0, sr);
         // More scratch while the Helmholtz motion is still establishing itself
         let scratch =
             self.rosin_noise * (0.5 + 0.5 * velocity) * (1.0 + 2.5 * (1.0 - bow_env).max(0.0));
@@ -721,7 +790,8 @@ impl BowedStringModel {
             let gate = if solo {
                 1.0
             } else {
-                ((p.elapsed_samples - p.onset_samples) / (0.02 * sr)).clamp(0.0, 1.0)
+                let x = ((p.elapsed_samples - p.onset_samples) / (0.02 * sr)).clamp(0.0, 1.0);
+                x * x * (3.0 - 2.0 * x)
             };
             if gate <= 0.0 {
                 continue;
@@ -737,10 +807,28 @@ impl BowedStringModel {
             let ph = p.osc.phase();
             let slip_dist = if ph > 0.5 { 1.0 - ph } else { ph };
             let slip_win = (-(slip_dist * 12.0) * (slip_dist * 12.0)).exp();
-            let noise = rosin_raw * scratch * (0.3 + 1.4 * slip_win);
+            // Friction belongs to the individual string. A shared noise
+            // source builds a coherent hiss as more desks enter.
+            let rosin = p
+                .rosin_lp
+                .process_pole(p.noise.next_f32_bipolar(), rosin_pole);
+            let noise = rosin * scratch * (0.3 + 1.4 * slip_win);
+
+            // Bow reversals briefly take away more brilliance than level.
+            // Smooth both ends of the transition.
+            p.stroke_phase += p.stroke_step;
+            if p.stroke_phase >= 1.0 {
+                p.stroke_phase -= 1.0;
+                p.stroke_step = 1.0 / (sr * (2.4 + 1.5 * p.noise.next_f32_unipolar()));
+            }
+            let dist = p.stroke_phase.min(1.0 - p.stroke_phase);
+            let u = (1.0 - 35.0 * dist).max(0.0);
+            let change = u * u * (3.0 - 2.0 * u);
+            let cutoff = (corner_hz * p.pressure * (1.0 - 0.45 * change)).clamp(150.0, 0.45 * sr);
+            let corner_pole = OnePoleLp::coeff_from_cutoff(cutoff, sr);
             let rounded = p.corner_lp.process_pole(saw, corner_pole);
             let drive = p.corner_lp2.process_pole(rounded, corner_pole) + noise;
-            let d = drive * gate * (0.35 + 0.65 * velocity) * bow_env;
+            let d = drive * gate * (0.35 + 0.65 * velocity) * bow_env * (1.0 - 0.25 * change);
             sum_l += d * p.gain_l;
             sum_r += d * p.gain_r;
         }
@@ -998,6 +1086,18 @@ impl WindBoreModel {
 
     #[inline]
     pub fn next_sample(&mut self, base_freq: f32, sr: f32, breath_env: f32, velocity: f32) -> f32 {
+        self.next_with_tilt(base_freq, sr, breath_env, velocity, 1.0)
+    }
+
+    #[inline]
+    pub(crate) fn next_with_tilt(
+        &mut self,
+        base_freq: f32,
+        sr: f32,
+        breath_env: f32,
+        velocity: f32,
+        tilt: f32,
+    ) -> f32 {
         let sr = sr.max(8000.0);
         let dt = 1.0 / sr;
         self.elapsed += dt;
@@ -1018,7 +1118,7 @@ impl WindBoreModel {
         let pressure = dynamics.clamp(0.0, 1.0);
         let kd = (dynamics / 0.65).max(0.0).powf(1.8);
         let tilt_scale = (1.0 - self.dynamic_tilt + self.dynamic_tilt * kd).clamp(0.15, 2.2);
-        let tilt_hz = (self.tilt_hz * tilt_scale).clamp(80.0, 0.45 * sr);
+        let tilt_hz = (self.tilt_hz * tilt_scale * tilt).clamp(80.0, 0.45 * sr);
         let tilt_pole = OnePoleLp::coeff_from_cutoff(tilt_hz, sr);
 
         // Slow random breath-pressure flutter: keeps turbulence and the nonlinear flow

@@ -73,6 +73,21 @@ class AgentTests(unittest.TestCase):
             agent("render", bad, "-o", bad, success=False)
             self.assertEqual(bad.read_text(encoding="utf-8"), SESSION)
 
+    def test_hall_controls_and_step_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "stage.wav"
+            args = ["render", "-", "--sample-rate", "16000", "--from", "0.25",
+                    "--until", "1", "--room-size", "0.92", "--damp", "0.3"]
+            data = agent(*args, "-o", output)
+            self.assertEqual(data["hall"], dict(size=0.92, damp=0.3, mix=0.48, tail_seconds=4))
+            samples = list(struct.iter_unpack("<hh", output.read_bytes()[44:]))
+            steps = [max(abs(l1-l0), abs(r1-r0)) for (l0,r0),(l1,r1)
+                     in zip(samples,samples[1:])]
+            self.assertAlmostEqual(data["max_step"], max(steps)/32767, delta=1e-6)
+            self.assertEqual(steps[data["max_step_frame"]-4001], max(steps))
+            for flag, value in [("--room-size", "1"), ("--damp", "-1"), ("--damp", "nan")]:
+                self.assertIn(flag, agent("render", "-", flag, value, success=False)["error"])
+
     def test_measured_gain_matching_and_peak_constraint(self):
         base = ["render", "-", "--sample-rate", "16000"]
         r = agent(*base, "--target-lufs", "-30")

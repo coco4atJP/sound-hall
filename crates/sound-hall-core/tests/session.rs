@@ -138,7 +138,7 @@ fn authoring_errors_are_local_and_bounded() {
 
 #[test]
 fn held_notes_respond_to_timbre_without_retriggering() {
-    for program in [5, 81] {
+    for program in [5, 40, 48, 56, 61, 73, 81] {
         let render = |timbre: u8| {
             let score=format!("session 1\ntrack x 0 0:{program} reverb=0 chorus=0\nstep timbre 0=64 0.25={timbre}\nnote 0 1 G3 110");
             let song = parse_session(&score).unwrap().song;
@@ -172,4 +172,47 @@ fn examples_parse_with_the_expected_instruments() {
     assert_eq!(s.tracks.iter().map(|t| t.notes).sum::<usize>(), 604);
     assert_eq!(s.patches.iter().flatten().count(), 3);
     assert!((s.song.duration_secs - 38.335).abs() < 0.001);
+}
+
+#[test]
+fn stage_setback_changes_the_direct_sound_and_preserves_the_hall_field() {
+    fn render(depth: u8, wet: f32) -> Vec<f32> {
+        let score =
+            format!("session 1\ntrack near 0 0:5 depth={depth} reverb=85 chorus=0\nnote 0 1 D4 95");
+        let s = parse_session(&score).unwrap();
+        let mut engine = SoundHallEngine::new(16000.0);
+        engine.set_reverb_mix(wet);
+        let out = MidiSequencer::render_to_buffer(&s.song, &mut engine, 1.0);
+        assert_eq!(engine.channel_state(0).depth, depth as f32 / 127.0);
+        engine.control_change(0, 121, 0);
+        assert_eq!(engine.channel_state(0).depth, 0.0);
+        out
+    }
+    let power = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
+    let front = render(0, 0.0);
+    let back = render(127, 0.0);
+    assert!(power(&front) > 1.0 && power(&back) <= 0.26 * power(&front));
+    let wet_front = render(0, 0.55);
+    let wet_back = render(127, 0.55);
+    let delta = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(x, y)| x - y).collect::<Vec<_>>();
+    let field = delta(&wet_front, &front);
+    assert!(power(&field) > 0.01);
+    let residual = delta(&field, &delta(&wet_back, &back));
+    assert!(power(&residual) / power(&field) < 1e-6);
+    assert!(parse_session("session 1\ntrack x 0 0:5 depth=128").is_err());
+}
+
+#[test]
+fn orchestral_example_uses_the_stage_and_complete_coda() {
+    let s = parse_session(include_str!("../../../web/scores/tide_of_stars.shp")).unwrap();
+    assert_eq!(s.tracks.len(), 13);
+    assert!((98.0..99.0).contains(&s.song.duration_secs));
+    assert!(s.song.events.iter().any(|e| matches!(
+        e.event,
+        MidiEvent::ControlChange {
+            cc: 16,
+            value: 1..=127,
+            ..
+        }
+    )));
 }

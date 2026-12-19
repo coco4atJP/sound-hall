@@ -193,7 +193,9 @@ impl Timeline {
         let channel = t.channel;
         if let Some(lane) = t.lanes.get(&74) {
             let supported = t.base.is_some_and(|p| match p.patch {
-                crate::SynthEngineKind::FormantSubtractive(_) => true,
+                crate::SynthEngineKind::FormantSubtractive(_)
+                | crate::SynthEngineKind::BowedString(_)
+                | crate::SynthEngineKind::WindBore(_) => true,
                 crate::SynthEngineKind::Fm4Op(fm) => {
                     fm.algorithm != crate::synth::patch::FmAlgorithm::Parallel
                 }
@@ -202,7 +204,7 @@ impl Timeline {
             if !supported {
                 return Err(error(
                     lane.line,
-                    "timbre requires a subtractive patch or an FM algorithm with modulation",
+                    "timbre requires bowed strings, winds, subtractive synthesis or an FM algorithm with modulation",
                 ));
             }
         }

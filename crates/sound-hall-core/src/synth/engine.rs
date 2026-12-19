@@ -122,6 +122,34 @@ impl ChannelBody {
     }
 }
 
+/// CC16 models stage depth as the balance of direct to diffuse sound.
+/// Leave the shared room field undisturbed. At the back desk the direct
+/// pressure is halved and a gentle high shelf softens close-mic transients.
+/// Each channel, including its body, shares one filter. The collective
+/// piano board has its own, driven by the contributing players' mean depth.
+#[derive(Clone, Copy, Debug, Default)]
+struct Stage {
+    low: [f32; 2],
+}
+
+impl Stage {
+    #[inline]
+    fn direct(&mut self, signal: [f32; 2], depth: f32, k: f32) -> [f32; 2] {
+        if depth <= 1e-6 {
+            self.low = signal;
+            return signal;
+        }
+        let level = 1.0 / (1.0 + depth);
+        let shade = 0.55 * depth;
+        let mut out = signal;
+        for (s, low) in out.iter_mut().zip(&mut self.low) {
+            *low = crate::dsp::math::flush_denormal(*low + k * (*s - *low));
+            *s = (*s + shade * (*low - *s)) * level;
+        }
+        out
+    }
+}
+
 /// Smoothed output gains (pan law × volume × expression) and timbre.
 #[derive(Clone, Copy, Debug)]
 struct ChannelMix {
@@ -129,6 +157,8 @@ struct ChannelMix {
     gain_r: f32,
     timbre: f32,
     target_timbre: f32,
+    depth: f32,
+    target_depth: f32,
     target_l: f32,
     target_r: f32,
 }
@@ -140,6 +170,8 @@ impl ChannelMix {
             gain_r: 0.0,
             timbre: ch.timbre,
             target_timbre: ch.timbre,
+            depth: ch.depth,
+            target_depth: ch.depth,
             target_l: 0.0,
             target_r: 0.0,
         };
@@ -152,6 +184,7 @@ impl ChannelMix {
     fn retarget(&mut self, ch: &ChannelState) {
         let (pan_l, pan_r) = equal_power_pan(ch.pan);
         self.target_timbre = ch.timbre;
+        self.target_depth = ch.depth;
         let level = ch.level();
         self.target_l = pan_l * SQRT2 * level;
         self.target_r = pan_r * SQRT2 * level;
@@ -160,6 +193,7 @@ impl ChannelMix {
     #[inline]
     fn tick(&mut self, k: f32) {
         self.timbre += (self.target_timbre - self.timbre) * k;
+        self.depth += (self.target_depth - self.depth) * k;
         self.gain_l += (self.target_l - self.gain_l) * k;
         self.gain_r += (self.target_r - self.gain_r) * k;
     }
@@ -176,6 +210,10 @@ pub struct SoundHallEngine {
     explicit_reverb: [bool; 16],
     explicit_chorus: [bool; 16],
     mix: [ChannelMix; 16],
+    stage: [Stage; 16],
+    board_stage: Stage,
+    board_depth: f32,
+    stage_k: f32,
     smooth_k: f32,
     voices: Vec<Voice>,
     drums: Vec<DrumVoice>,
@@ -239,6 +277,10 @@ impl SoundHallEngine {
             explicit_reverb: [false; 16],
             explicit_chorus: [false; 16],
             mix,
+            stage: [Stage::default(); 16],
+            board_stage: Stage::default(),
+            board_depth: 0.0,
+            stage_k: 1.0 - (-core::f32::consts::TAU * 2400.0 / sr).exp(),
             smooth_k: 1.0 - (-1.0 / (CHANNEL_SMOOTH_SEC * sr)).exp(),
             voices: Vec::with_capacity(max_voices),
             drums: Vec::with_capacity(32),
@@ -356,6 +398,20 @@ impl SoundHallEngine {
         linear_to_db(self.limiter.ceiling())
     }
     // --- end Issue #11 master dynamics controls ---
+
+    /// Rebuild the stage response off the real-time audio path, before playback.
+    /// This discards the previous room's tail. Size 0.1..=0.96, damping 0..=0.95.
+    pub fn set_room(&mut self, size: f32, damp: f32) {
+        self.reverb.set_room(size, damp);
+    }
+
+    pub fn room_size(&self) -> f32 {
+        self.reverb.size()
+    }
+
+    pub fn room_damp(&self) -> f32 {
+        self.reverb.damp()
+    }
 
     pub fn set_reverb_mix(&mut self, mix: f32) {
         self.reverb.set_mix(mix);
@@ -603,7 +659,7 @@ impl SoundHallEngine {
         }
 
         let pedal = self.channels[ch_idx].apply_cc(cc, value);
-        if matches!(cc, 7 | 10 | 11 | 74) {
+        if matches!(cc, 7 | 10 | 11 | 16 | 74) {
             self.update_mix(ch_idx);
         }
         if let Some(false) = pedal {
@@ -661,6 +717,9 @@ impl SoundHallEngine {
         self.chorus.reset();
         self.reverb.reset();
         self.board.reset();
+        self.stage.fill(Stage::default());
+        self.board_stage = Stage::default();
+        self.board_depth = 0.0;
         self.sympathetic.reset();
         self.board_active = 0;
         self.board_pan_l = 0.5;
@@ -816,6 +875,7 @@ impl SoundHallEngine {
                     let ch = &self.channels[i];
                     (self.board_pan_l, self.board_pan_r) = equal_power_pan(ch.pan);
                     self.board_rev = ch.reverb_send;
+                    self.board_depth = ch.depth;
                     self.board_cho = ch.chorus_send;
                 }
             }
@@ -848,6 +908,8 @@ impl SoundHallEngine {
             m.tick(k);
         }
 
+        let mut direct = [[0.0_f32; 2]; 16];
+        let mut board_depth_w = 0.0_f32;
         let mut dry_l = 0.0_f32;
         let mut dry_r = 0.0_f32;
         let mut cho_in_l = 0.0_f32;
@@ -901,6 +963,7 @@ impl SoundHallEngine {
                 board_wr += sr_out.abs() * send;
                 let w = (sl.abs() + sr_out.abs()) * send;
                 board_w += w;
+                board_depth_w += w * mix.depth;
                 board_rev_w += w * voice.reverb_send;
                 board_cho_w += w * voice.chorus_send;
                 sl *= 1.0 - send;
@@ -919,8 +982,8 @@ impl SoundHallEngine {
                 sr_out *= 1.0 - a;
             }
 
-            dry_l += sl;
-            dry_r += sr_out;
+            direct[c][0] += sl;
+            direct[c][1] += sr_out;
             cho_in_l += sl * voice.chorus_send;
             cho_in_r += sr_out * voice.chorus_send;
             rev_in_l += sl * voice.reverb_send;
@@ -936,6 +999,7 @@ impl SoundHallEngine {
                 40.0 / sr
             };
             self.board_active = self.board_tail();
+            self.board_depth += (board_depth_w / board_w - self.board_depth) * k;
             self.board_rev += (board_rev_w / board_w - self.board_rev) * k;
             self.board_cho += (board_cho_w / board_w - self.board_cho) * k;
             self.board_pan_l += (board_wl / board_w - self.board_pan_l) * k;
@@ -957,8 +1021,9 @@ impl SoundHallEngine {
             let (pl, pr) = (self.board_pan_l, self.board_pan_r);
             let norm = 2.0 / (pl + pr).max(1e-9);
             let (bl, br) = (bl * BOARD_GAIN * pl * norm, br * BOARD_GAIN * pr * norm);
-            dry_l += bl;
-            dry_r += br;
+            [dry_l, dry_r] = self
+                .board_stage
+                .direct([bl, br], self.board_depth, self.stage_k);
             rev_in_l += bl * self.board_rev;
             rev_in_r += br * self.board_rev;
             cho_in_l += bl * self.board_cho;
@@ -978,8 +1043,8 @@ impl SoundHallEngine {
                     body.cho += (self.channels[c].chorus_send - body.cho) * k;
                 }
                 let (bl, br) = body.process();
-                dry_l += bl;
-                dry_r += br;
+                direct[c][0] += bl;
+                direct[c][1] += br;
                 rev_in_l += bl * body.rev;
                 rev_in_r += br * body.rev;
                 cho_in_l += bl * body.cho;
@@ -998,11 +1063,17 @@ impl SoundHallEngine {
             let sl = d * pan_l * drum_mix.gain_l * SQRT2;
             let sr_out = d * pan_r * drum_mix.gain_r * SQRT2;
 
-            dry_l += sl;
-            dry_r += sr_out;
+            direct[9][0] += sl;
+            direct[9][1] += sr_out;
             let rev_amt = drum_ch.reverb_send * 0.65 * drum.reverb_scale;
             rev_in_l += sl * rev_amt;
             rev_in_r += sr_out * rev_amt;
+        }
+
+        for ((stage, channel), input) in self.stage.iter_mut().zip(&self.mix).zip(direct) {
+            let [l, r] = stage.direct(input, channel.depth, self.stage_k);
+            dry_l += l;
+            dry_r += r;
         }
 
         let (cho_l, cho_r) = self.chorus.process(cho_in_l, cho_in_r, sr);

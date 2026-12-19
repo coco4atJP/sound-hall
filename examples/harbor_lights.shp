@@ -142,7 +142,7 @@ note 60.26 2.17 A4 71
 note 61.59 1.42 D5 66
 
 # Fingered, with an occasional leading tone into the next bar.
-track upright 1 3:8 volume=105 pan=62 reverb=16
+track upright 1 3:8 volume=110 pan=62 reverb=23 depth=5
 note 7.01 0.42 E2 74
 note 7.53 0.34 F2 71
 note 8 1.34 F#2 95
@@ -198,8 +198,9 @@ note 58 1.32 A1 87
 note 59.54 0.31 C#2 68
 note 60.02 2.13 D2 81
 
-track flugel 2 3:11 volume=102 pan=68 reverb=42
-patch vibrato_depth_cents=7 scoop_cents=-13
+track flugel 2 3:11 volume=99 pan=68 reverb=48 depth=14
+patch vibrato_depth_cents=7 scoop_cents=-13 release=0.21
+curve timbre 0=48 9=62 16=67 23=61 30=43 36=65 44=71 47=58 52=64 58=59 62.5=44
 curve expression 0=104 8=112 9.6=124 11.8=104 14=119 16=111 17=123 19=106 22=118 24=105 26=121 28=112 30=87 32=119 34=126 36=107 38=121 40=105 42=120 45=126 47=108 48=113 50=126 52=112 55=117 57=108 58.7=122 61=108 62.6=71
 curve bend 0=0 16=0 17.24=0 17.5=-28 17.55=0 28=0 29.02=0 29.5=-35 29.8=0 36=0 37.22=0 37.51=-33 37.57=0 60=0 61.91=0 62.31=-16 62.6=-48
 play signal 8
@@ -284,7 +285,7 @@ note 61.56 0.55 E5 74
 note 62.11 0.72 D5 69
 
 # A soft digital reflection, one octave higher and a sixteenth late.
-track glass 4 0:5 volume=74 pan=29 reverb=74 chorus=36
+track glass 4 0:5 volume=74 pan=29 reverb=74 chorus=36 depth=26
 patch op2.ratio=3 op2.level=0.31 op4.ratio=5.02 op4.level=0.19 attack=0.012 release=0.52
 play signal 0.25 transpose=12 velocity=0.83
 play reply 4.25 transpose=12 velocity=0.78
@@ -295,7 +296,7 @@ note 61.8 0.48 E6 56
 note 62.35 0.77 D6 63
 
 # Common tones cross the changes; the diffuse layer swells into the bridge.
-track tide 5 0:89 volume=77 reverb=48 chorus=44
+track tide 5 0:89 volume=77 reverb=48 chorus=44 depth=28
 patch cutoff_hz=1020 attack=0.49 release=0.79 unison_detune_cents=8 lfo_rate=0.43
 curve expression 0=63 6=104 10=83 20=99 26=88 30=74 33=114 36=104 44=118 47=67 50=104 56=90 60=105 63=63
 curve pan 0=55 16=77 32=50 48=79 63=64
@@ -320,7 +321,7 @@ note 56.04 1.58 G3,D4 70
 note 58.02 1.5 G3,C#4 67
 note 60.07 2.89 A3,B3,E4 66
 
-track kit 9 drums volume=88 pan=63 reverb=17
+track kit 9 drums volume=85 pan=63 reverb=23 depth=12
 note 4.04 0.15 44 58
 note 5.54 0.15 42 50
 note 6.01 0.15 44 69

@@ -103,6 +103,7 @@ enum EngineRuntime {
     Bowed {
         params: BowedParams,
         model: Box<BowedStringModel>,
+        pressure: f32,
         adsr: Adsr,
         trem_lfo: PolyBlepOsc,
     },
@@ -345,6 +346,7 @@ impl Voice {
                 adsr.trigger();
                 EngineRuntime::Bowed {
                     params: p,
+                    pressure: 0.0,
                     model: Box::new(BowedStringModel::new(
                         sr,
                         p.bow_pressure,
@@ -462,7 +464,7 @@ impl Voice {
                 adsr.trigger();
                 EngineRuntime::Modal {
                     params: p,
-                    bank: Box::new(ModalBank::new_with_strike(
+                    bank: Box::new(ModalBank::new_pitched(
                         p.modes,
                         base_hz,
                         sr,
@@ -595,8 +597,8 @@ impl Voice {
 
     /// Update a held voice's brightness without re-triggering it. The caller
     /// smooths the multiplier in the range 1/16..=16 (unity by default).
-    /// Scales final subtractive cutoff or inter-operator FM modulation depth.
-    /// Physical resonators, drawbars and parallel FM carriers are unchanged.
+    /// Scales subtractive cutoff, inter-operator FM depth or excitation
+    /// brightness. Bows and winds use the square root (¼× to 4×).
     #[inline]
     pub fn set_timbre(&mut self, multiplier: f32) {
         self.timbre = if multiplier.is_finite() {
@@ -790,15 +792,26 @@ impl Voice {
             EngineRuntime::Bowed {
                 params,
                 model,
+                pressure,
                 adsr,
                 trem_lfo,
             } => {
+                let releasing = adsr.is_releasing();
                 let env = adsr.next(sr);
                 if adsr.is_finished() {
                     self.finished = true;
                 }
                 let depth = params.vibrato_depth_cents + mod_wheel * 28.0;
-                let (mut l, mut r) = model.next_sample(freq, sr, env, vel, depth);
+                // Pressure follows the player up to note-off. Preserve that
+                // contact level through the release: applying the quadratic
+                // ADSR tail to both the driver and the output gives a fourth
+                // power fade, truncating legato phrases. Darken as the bow lifts.
+                if !releasing {
+                    *pressure = env;
+                }
+                let lift = env / pressure.max(1e-6);
+                let color = self.timbre.sqrt() * (0.4 + 0.6 * lift);
+                let (mut l, mut r) = model.next_with_tilt(freq, sr, *pressure, vel, depth, color);
                 l *= env;
                 r *= env;
                 if params.tremolo_hz > 0.5 {
@@ -820,16 +833,21 @@ impl Voice {
                 if adsr.is_finished() {
                     self.finished = true;
                 }
+                // Split the amplitude contour between exciter and radiated
+                // sound. Applying it twice in full used to suppress soft
+                // entrances and truncate the tail of each breath.
+                let env = env.sqrt();
+                let tilt = self.timbre.sqrt();
                 match source {
                     WindSource::Solo(model) => {
                         let vib_cents =
                             vib_lfo.next_sine(sr) * (params.vibrato_depth_cents + mod_wheel * 24.0);
                         let f = freq * 2.0_f32.powf(vib_cents / 1200.0);
-                        let mut s = model.next_sample(f, sr, env, vel) * env;
+                        let mut s = model.next_with_tilt(f, sr, env, vel, tilt) * env;
                         if let Some(d) = drone {
                             // Bagpipe octave-below / fifth drone
                             let drone_hz = (midi_to_hz(48.0)).min(f * 0.5).max(55.0);
-                            let d_out = d.next_sample(drone_hz, sr, env * 0.65, 0.7);
+                            let d_out = d.next_with_tilt(drone_hz, sr, env * 0.65, 0.7, tilt);
                             s = s * 0.78 + d_out * 0.35 * env;
                         }
                         (s, s)
@@ -851,7 +869,8 @@ impl Voice {
                             let vib_cents = player.vibrato.next(sr) * depth;
                             let f = freq * player.detune * 2.0_f32.powf(vib_cents / 1200.0);
                             let player_env = env * gate;
-                            let s = player.model.next_sample(f, sr, player_env, vel) * player_env;
+                            let s = player.model.next_with_tilt(f, sr, player_env, vel, tilt)
+                                * player_env;
                             sum_l += s * player.gain_l;
                             sum_r += s * player.gain_r;
                         }

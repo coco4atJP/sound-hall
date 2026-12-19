@@ -382,7 +382,7 @@ pub static WAGAKKI_PRESETS: [PresetMetadata; WAGAKKI_COUNT] = [
         "Taishogoto",
         "大正琴",
         GmFamily::Ethnic,
-        4.64,
+        6.25,
         0.34,
         (55, 91),
         plucked(

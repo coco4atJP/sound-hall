@@ -71,6 +71,14 @@
       <div class="master-controls-card">
         <div class="card-header">
           <h2>Master &amp; Acoustic Controls</h2>
+          <label class="hall-control" for="hall-room">会場
+            <select id="hall-room" class="toolbar-btn" aria-describedby="hall-hint">
+              <option value="chamber">室内楽ホール</option>
+              <option value="concert" selected>コンサートホール</option>
+              <option value="symphonic">大ホール</option>
+            </select>
+            <span id="hall-hint">停止後、余韻が消えると変更できます</span>
+          </label>
           <div class="header-actions">
             <button type="button" id="btn-audition-note" class="toolbar-btn btn-accent">単音試聴 (C4)</button>
             <button type="button" id="btn-audition-chord" class="toolbar-btn">和音試聴 (Cmaj9)</button>
@@ -89,15 +97,15 @@
 
           <div class="slider-field">
             <div class="slider-label-row">
-              <label for="slider-reverb">Hall Reverb (CC91)</label>
-              <span id="val-reverb" class="slider-readout">30%</span>
+              <label for="slider-reverb">Hall Reverb</label>
+              <span id="val-reverb" class="slider-readout">48%</span>
             </div>
-            <input type="range" id="slider-reverb" min="0" max="100" step="1" value="30" aria-valuetext="30%">
+            <input type="range" id="slider-reverb" min="0" max="100" step="1" value="48" aria-valuetext="48%">
           </div>
 
           <div class="slider-field">
             <div class="slider-label-row">
-              <label for="slider-chorus">Stereo Chorus (CC93)</label>
+              <label for="slider-chorus">Stereo Chorus</label>
               <span id="val-chorus" class="slider-readout">28%</span>
             </div>
             <input type="range" id="slider-chorus" min="0" max="100" step="1" value="28" aria-valuetext="28%">
@@ -163,6 +171,7 @@
           <div class="card-header">
             <h2>Multi-Track Sequencer &amp; WAV Exporter</h2>
             <div class="demo-buttons" role="group" aria-label="内蔵デモ曲">
+              <button type="button" class="toolbar-btn demo-btn" data-demo="tide" disabled title="13パートの管弦楽譜をエディターに読み込みます">星の潮（管弦楽譜）</button>
               <button type="button" class="toolbar-btn demo-btn active" data-demo="0">交響的夜明け (Orchestra)</button>
               <button type="button" class="toolbar-btn demo-btn" data-demo="1">真夜中のカルテット (Jazz)</button>
               <button type="button" class="toolbar-btn demo-btn" data-demo="2">桜と竹 (和楽器)</button>
@@ -191,10 +200,16 @@
                 📂 .mid / .shs / .shp 読込
                 <input type="file" id="file-import" accept=".mid,.midi,.shs,.shp,.txt" hidden>
               </label>
+              <button type="button" id="btn-render-preview" class="toolbar-btn" title="楽器数の多い曲を先に合成してから試聴します">試聴用に合成</button>
               <button type="button" id="btn-export-wav" class="toolbar-btn btn-export">
                 ⬇ WAV 書き出し
               </button>
             </div>
+          </div>
+          <div id="rendered-take" class="rendered-take" hidden>
+            <span id="take-label"></span>
+            <audio id="take-player" controls aria-labelledby="take-label"></audio>
+            <a id="take-download" class="toolbar-btn" download="sound-hall-take.wav">この音源を保存</a>
           </div>
         </div>
 

@@ -301,6 +301,41 @@ body {
   color: #fee2e2;
 }
 
+.hall-control,
+.rendered-take:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+#hall-hint {
+  color: var(--text-muted);
+}
+
+.toolbar-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.rendered-take {
+  margin-block-start: 0.75rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.rendered-take audio {
+  flex: 1 1 240px;
+  max-inline-size: 100%;
+  block-size: 2.4rem;
+}
+
+.rendered-take a {
+  text-decoration: none;
+}
+
 /* Brand-Consistent Native Range Sliders */
 .sliders-grid {
   display: grid;
@@ -636,6 +671,7 @@ input[type="range"]:focus-visible {
 
 .file-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
 }

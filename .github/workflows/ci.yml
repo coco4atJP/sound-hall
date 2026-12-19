@@ -34,3 +34,9 @@ jobs:
         run: cargo build --release --workspace
       - name: Build WASM release
         run: cargo build -p sound-hall-wasm --target wasm32-unknown-unknown --profile wasm-release
+      - name: Exercise the agent CLI and reference search
+        run: python3 -B -m unittest discover -s tools/tests -p 'test_*.py'
+      - name: Test the web player with fresh and bundled WASM
+        run: |
+          SOUND_HALL_WASM=target/wasm32-unknown-unknown/wasm-release/sound_hall_wasm.wasm node --test tools/tests/*.test.mjs
+          node --test tools/tests/session.test.mjs

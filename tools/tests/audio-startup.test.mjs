@@ -35,6 +35,7 @@ function setup(t) {
       loadDemo() {},
       loadScore(score) { this.score = score; },
       bankProgramChange(...args) { this.preset = args; },
+      setRoom(...args) { this.room = args; },
       setMasterGain() {},
       setReverbMix() {},
       setChorusMix() {},
@@ -125,4 +126,13 @@ test("simultaneous start calls share one live context and one synth", async (t) 
   assert.equal(a, b);
   assert.equal(contexts.length, 1);
   assert.equal(synths.length, 1);
+});
+
+test("starting the audio context retains the selected room from the offline studio", async (t) => {
+  const { app } = setup(t);
+  app.room = "symphonic";
+  await app.preloadWasm();
+  assert.deepEqual(app.synth.room, [0.96, 0.28]);
+  const live = await app.ensureAudioStarted();
+  assert.deepEqual(live.room, [0.96, 0.28]);
 });

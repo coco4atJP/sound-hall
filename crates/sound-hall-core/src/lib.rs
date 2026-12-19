@@ -3,11 +3,15 @@
 //! Lightweight, zero-dependency, zero-sample physical modeling & hybrid General MIDI
 //! synthesis engine in pure Rust.
 
+/// Default render post-roll. Authors may request more time for very long releases.
+pub const DEFAULT_TAIL_SECONDS: f64 = 4.0;
+pub mod analysis;
 pub mod dsp;
 pub mod midi;
 pub mod piano;
 pub mod presets;
 pub mod score;
+pub mod session;
 pub mod synth;
 pub mod wav;
 

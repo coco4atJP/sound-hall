@@ -1,3 +1,4 @@
+mod agent;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -11,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sound_hall_core::{
     all_bank_presets, all_drums, find_preset, get_demo, humanize_song, list_demos, parse_demo,
     parse_score, parse_smf, search_presets, write_wav_i16, HumanizeConfig, MasterDynamics,
-    MidiEvent, MidiSequencer, MidiSong, SoundHallEngine, TimedEvent, JAZZ_BANK, ORCHESTRA_BANK,
-    WAGAKKI_BANK,
+    MidiEvent, MidiSequencer, MidiSong, SoundHallEngine, TimedEvent, DEFAULT_TAIL_SECONDS,
+    JAZZ_BANK, ORCHESTRA_BANK, WAGAKKI_BANK,
 };
 
 fn print_help() {
@@ -23,6 +24,8 @@ USAGE:
   sound-hall <COMMAND> [OPTIONS]
 
 COMMANDS:
+  agent <list|patch|check|render> ...
+      Agent 用の音色設計・演奏セッション・音声解析。sound-hall agent help で詳細を表示
   list [--family <name>] [--search <query>] [--bank <0|1|2|3>] [--wagakki] [--orchestra] [--jazz] [--drums]
       GM全128楽器＋和楽器(Bank 1)・オーケストラ(Bank 2)・ジャズ(Bank 3)バンク、または47ドラムキットを一覧表示
   info <program_or_name>
@@ -31,11 +34,11 @@ COMMANDS:
       単音を合成してWAV書き出し / 試聴再生
   chord <program_or_name> [pitches=60,64,67] [--duration 2.0] [--arpeggio 0.05] [--out path.wav] [--play]
       和音（アルペジオ対応）を合成してWAV書き出し / 試聴再生
-  demo [name|list] [--out path.wav] [--play] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
+  demo [name|list] [--out path.wav] [--play] [--reverb 0.48] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       内蔵デモ曲の一覧表示またはレンダリング・再生 (orchestra, jazz, wagakki, matsuri, gagaku, electronic, gm-tour)
-  render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
+  render <input.mid|input.shs|input.shp> -o <output.wav> [--sample-rate 44100] [--reverb 0.48] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       MIDI (.mid) またはスコア (.shs) ファイルをWAVにレンダリング
-  play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
+  play <input.mid|input.shs|input.shp> [--sample-rate 44100] [--reverb 0.48] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]
       MIDI (.mid) またはスコア (.shs) ファイルを即座に再生
   benchmark [--voices 32] [--seconds 10] [--sample-rate 44100]
       マルチボイス同時発音の処理速度・リアルタイム倍率を測定
@@ -417,7 +420,7 @@ fn play_samples(sample_rate: u32, samples: &[f32], normalize: bool) -> Result<()
     }
 }
 
-fn load_song(path: &Path) -> Result<MidiSong, String> {
+fn load_song(path: &Path, engine: &mut SoundHallEngine) -> Result<MidiSong, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -430,7 +433,12 @@ fn load_song(path: &Path) -> Result<MidiSong, String> {
     } else {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        parse_score(&text).map_err(|e| format!("{e}"))
+        if ext == "shp" || sound_hall_core::session::is_session(&text) {
+            let s = sound_hall_core::session::parse_session(&text).map_err(|e| e.to_string())?;
+            agent::prepare(s, engine)
+        } else {
+            parse_score(&text).map_err(|e| format!("{e}"))
+        }
     }
 }
 
@@ -656,7 +664,7 @@ fn cmd_note(args: &[String]) {
     );
 
     let mut engine = SoundHallEngine::new(sample_rate as f32);
-    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.0);
+    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, DEFAULT_TAIL_SECONDS);
 
     if let Some(ref p) = out_path {
         write_wav_file(p, sample_rate, &samples, true).unwrap_or_else(|e| die(&e));
@@ -762,7 +770,7 @@ fn cmd_chord(args: &[String]) {
 
     let song = MidiSong::new(events, vec![preset.name_en.to_string()]);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
-    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.2);
+    let samples = MidiSequencer::render_to_buffer(&song, &mut engine, DEFAULT_TAIL_SECONDS);
 
     if let Some(ref p) = out_path {
         write_wav_file(p, sample_rate, &samples, true).unwrap_or_else(|e| die(&e));
@@ -783,7 +791,7 @@ fn cmd_demo(args: &[String]) {
     let mut out_path: Option<PathBuf> = None;
     let mut do_play = false;
     let mut sample_rate = 44100u32;
-    let mut reverb = 0.32_f32;
+    let mut reverb = sound_hall_core::dsp::effects::HallReverb::DEFAULT_MIX;
     let mut normalize = true;
     let mut humanize_amount: Option<f32> = None;
     let mut humanize_seed = HumanizeConfig::default().seed;
@@ -871,7 +879,7 @@ fn cmd_demo(args: &[String]) {
     let mut engine = SoundHallEngine::new(sample_rate as f32);
     engine.set_reverb_mix(reverb);
     master.apply(&mut engine);
-    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, DEFAULT_TAIL_SECONDS);
     let (normalize_out, match_rms_capped) = prepare_output(&mut samples, normalize, match_rms_db);
 
     if let Some(ref p) = out_path {
@@ -901,12 +909,12 @@ fn cmd_demo(args: &[String]) {
 
 fn cmd_render(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall render <input.mid|input.shs> -o <output.wav> [--sample-rate 44100] [--reverb 0.3] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
+        die("usage: sound-hall render <input.mid|input.shs|input.shp> -o <output.wav> [--sample-rate 44100] [--reverb 0.48] [--normalize] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
     }
     let input = PathBuf::from(&args[0]);
     let mut out_path: Option<PathBuf> = None;
     let mut sample_rate = 44100u32;
-    let mut reverb = 0.30_f32;
+    let mut reverb = sound_hall_core::dsp::effects::HallReverb::DEFAULT_MIX;
     let mut normalize = false;
     let mut humanize_amount: Option<f32> = None;
     let mut humanize_seed = HumanizeConfig::default().seed;
@@ -958,14 +966,14 @@ fn cmd_render(args: &[String]) {
     }
 
     let out = out_path.unwrap_or_else(|| input.with_extension("wav"));
-    let song = load_song(&input).unwrap_or_else(|e| die(&e));
-    let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
+    let song = load_song(&input, &mut engine).unwrap_or_else(|e| die(&e));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
     engine.set_reverb_mix(reverb);
     master.apply(&mut engine);
 
     let t0 = Instant::now();
-    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, DEFAULT_TAIL_SECONDS);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let (normalize_out, match_rms_capped) = prepare_output(&mut samples, normalize, match_rms_db);
     write_wav_file(&out, sample_rate, &samples, normalize_out).unwrap_or_else(|e| die(&e));
@@ -989,11 +997,11 @@ fn cmd_render(args: &[String]) {
 
 fn cmd_play(args: &[String]) {
     if args.is_empty() {
-        die("usage: sound-hall play <input.mid|input.shs> [--sample-rate 44100] [--reverb 0.3] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
+        die("usage: sound-hall play <input.mid|input.shs|input.shp> [--sample-rate 44100] [--reverb 0.48] [--humanize [amount]] [--humanize-seed <u64>] [MASTER OPTIONS]");
     }
     let input = PathBuf::from(&args[0]);
     let mut sample_rate = 44100u32;
-    let mut reverb = 0.30_f32;
+    let mut reverb = sound_hall_core::dsp::effects::HallReverb::DEFAULT_MIX;
     let mut humanize_amount: Option<f32> = None;
     let mut humanize_seed = HumanizeConfig::default().seed;
     let mut master = MasterOptions::default();
@@ -1037,12 +1045,12 @@ fn cmd_play(args: &[String]) {
         i += 1;
     }
 
-    let song = load_song(&input).unwrap_or_else(|e| die(&e));
-    let song = apply_humanize(song, humanize_amount, humanize_seed);
     let mut engine = SoundHallEngine::new(sample_rate as f32);
+    let song = load_song(&input, &mut engine).unwrap_or_else(|e| die(&e));
+    let song = apply_humanize(song, humanize_amount, humanize_seed);
     engine.set_reverb_mix(reverb);
     master.apply(&mut engine);
-    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, 1.8);
+    let mut samples = MidiSequencer::render_to_buffer(&song, &mut engine, DEFAULT_TAIL_SECONDS);
     let (normalize_out, match_rms_capped) = prepare_output(&mut samples, true, match_rms_db);
     print_master_summary(
         &engine,
@@ -1158,7 +1166,7 @@ fn content_type_for(path: &Path) -> &'static str {
         "svg" => "image/svg+xml",
         "wav" => "audio/wav",
         "mid" | "midi" => "audio/midi",
-        "shs" | "txt" => "text/plain; charset=utf-8",
+        "shs" | "shp" | "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
@@ -1316,6 +1324,7 @@ fn main() {
 
     match args[0].as_str() {
         "-h" | "--help" | "help" => print_help(),
+        "agent" => agent::run(&args[1..]),
         "list" => cmd_list(&args[1..]),
         "info" => cmd_info(&args[1..]),
         "note" => cmd_note(&args[1..]),

@@ -64,6 +64,59 @@ export class SoundHallWasm {
     this.programChange(channel, program);
   }
 
+  /** Query a preset's editable ranges and defaults, optionally after proposed edits. */
+  patchInfo(bank, program, parameters = {}) {
+    return this._withPatch(bank, program, parameters, (buf, len) => {
+      const size = this.exports.sh_patch_info(this.ptr, bank, program, buf, len);
+      if (!size) throw new Error(this.lastError());
+      const ptr = this.exports.sh_patch_info_ptr(this.ptr);
+      return JSON.parse(this._decoder.decode(new Uint8Array(this.exports.memory.buffer, ptr, size)));
+    });
+  }
+
+  /** Replace a live channel's patch for subsequent notes. Use .shp for saved edits. */
+  setPatch(channel, bank, program, parameters = {}) {
+    if (!Number.isInteger(channel) || channel < 0 || channel > 15 || channel === 9) {
+      throw new RangeError("Expected a melodic channel (0–15 except 9)");
+    }
+    this._withPatch(bank, program, parameters, (buf, len) => {
+      if (!this.exports.sh_set_patch(this.ptr, channel, bank, program, buf, len)) {
+        throw new Error(this.lastError());
+      }
+    });
+  }
+
+  _withPatch(bank, program, parameters, run) {
+    if (!this.ptr) throw new Error("SoundHallWasm is disposed");
+    for (const id of [bank, program]) {
+      if (!Number.isInteger(id) || id < 0 || id > 127) {
+        throw new RangeError("Expected integer bank and program numbers in 0–127");
+      }
+    }
+    if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
+      throw new TypeError("Expected a parameter object");
+    }
+    // Use the same order as a session patch line (e.g. osc1_wave before osc1_width).
+    const edits = Object.keys(parameters).sort().map((key) => {
+      const value = parameters[key];
+      if (!/^[a-zA-Z0-9_.]+$/.test(key) || !Number.isFinite(value)) {
+        throw new TypeError(`Invalid patch assignment for ${key}`);
+      }
+      return `${key}=${value}`;
+    });
+    const bytes = this._encoder.encode(edits.join(" "));
+    if (!bytes.length) return run(0, 0);
+    if (bytes.length > 16384) throw new RangeError("Patch exceeds 16 KiB");
+    const buf = this.exports.sh_alloc(bytes.length);
+    if (!buf) throw new Error("SoundHallWasm: patch buffer allocation failed");
+    try {
+      new Uint8Array(this.exports.memory.buffer, buf, bytes.length).set(bytes);
+      return run(buf, bytes.length);
+    } finally {
+      this.exports.sh_free(buf, bytes.length);
+    }
+  }
+
   pitchBend(channel, value14Bit = 8192) {
     if (!this.ptr) return;
     this.exports.sh_pitch_bend(this.ptr, channel & 0x0f, value14Bit & 0x3fff);
@@ -87,6 +140,20 @@ export class SoundHallWasm {
   setReverbMix(mix) {
     if (!this.ptr) return;
     this.exports.sh_set_reverb_mix(this.ptr, mix);
+  }
+
+  roomChangeReady() {
+    return !!this.ptr && this.exports.sh_room_change_ready(this.ptr) !== 0;
+  }
+
+  /** Prepare a hall while stopped, never from an audio callback. */
+  setRoom(size, damp) {
+    if (!this.ptr) throw new Error("SoundHallWasm is disposed");
+    if (!Number.isFinite(size) || size < 0.1 || size > 0.96 ||
+        !Number.isFinite(damp) || damp < 0 || damp > 0.95) {
+      throw new RangeError("Expected room size 0.10..0.96 and damping 0..0.95");
+    }
+    if (!this.exports.sh_set_room(this.ptr, size, damp)) throw new Error(this.lastError());
   }
 
   setChorusMix(mix) {
@@ -212,6 +279,8 @@ export class SoundHallWasm {
     return this.exports.sh_channel_last_note(this.ptr, ch & 0x0f);
   }
 
+  /** Render the score plus four seconds of tail. Normalization targets −16 LUFS
+   * under a −1.5 dBTP estimated ceiling. Pass false for the live mix level. */
   exportSongWav(normalize = true) {
     if (!this.ptr) return null;
     const len = this.exports.sh_render_song_wav(this.ptr, normalize ? 1 : 0);

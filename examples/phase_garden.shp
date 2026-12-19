@@ -1,0 +1,152 @@
+session 1
+# Phase Garden / 位相の庭
+# A glass figure in 3+3+2. Its delayed answer slowly opens into a pulse lead.
+tempo 0 118
+tempo 24 118
+tempo 32 113 ramp
+end 35
+
+clip light 4
+note 0 0.31 F#4 104
+note 0.5 0.19 C#5 71
+note 0.75 0.34 E5 86
+note 1.5 0.4 G#5 98
+note 2.25 0.19 C#5 69
+note 2.5 0.38 A5 93
+note 3 0.2 E5 84
+note 3.5 0.29 C#5 74
+
+clip shadow 4
+note 0 0.34 F#4 99
+note 0.5 0.2 A4 76
+note 0.75 0.35 E5 92
+note 1.5 0.45 F#5 99
+note 2.25 0.2 A4 78
+note 2.5 0.31 C#5 95
+note 3.25 0.12 A4 66
+note 3.5 0.25 E5 84
+
+clip current 4
+note 0 0.65 F#2 104
+note 0.77 0.19 F#3 56
+note 1.5 0.41 C#3 90
+note 2.49 0.39 F#2 94
+note 3.25 0.26 F#3 79
+
+clip grid 4
+note 0 0.1 36 108
+note 0.53 0.1 42 61
+note 1.02 0.1 39 85
+note 1.26 0.1 42 36
+note 1.5 0.1 36 83
+note 1.55 0.1 42 62
+note 2 0.1 36 99
+note 2.51 0.1 46 65
+note 2.78 0.1 42 42
+note 3.01 0.1 39 92
+note 3.52 0.1 42 67
+note 3.78 0.1 42 43
+
+track glass 0 0:98 volume=97 pan=44 reverb=51 chorus=22
+patch op2.ratio=2.005 op2.level=0.52 op3.level=0.22 op4.ratio=7.03 op4.level=0.34
+patch attack=0.003 release=0.34 vibrato_depth_cents=2
+curve timbre 0=35 7.5=73 12=48 16=67 23=40 27=74 31=46 34=18
+play light 0
+play shadow 4
+play light 8 velocity=0.86
+play light 12 transpose=-2 velocity=0.82
+play shadow 16 transpose=5 velocity=0.9
+play shadow 20 transpose=7 velocity=0.85
+play shadow 24
+play light 28 transpose=-2
+note 32 2.4 F#4,A4,C#5,G#5 73
+
+# The same shape, but an eighth late, a register below, and a different spectrum.
+track trace 1 0:5 volume=68 pan=93 reverb=78 chorus=49 depth=38
+patch op2.ratio=3.015 op2.level=0.17 op4.level=0.07 attack=0.009 release=0.46
+curve pan 0=97 8=86 17=36 24=100 34=68
+play light 0.5 transpose=-12
+play shadow 4.5 transpose=-12
+play light 8.5 transpose=-12
+play light 12.5 transpose=-14
+play shadow 16.5 transpose=-7
+play shadow 20.5 transpose=-5
+play shadow 24.5 transpose=-12
+play light 28.5 transpose=-14
+
+track bass 2 0:38 volume=95 pan=64 reverb=5 chorus=0
+patch osc2_level=0.2 osc2_wave=1 sub_level=0.18 resonance_q=1.15 filter_env_amt=780
+curve timbre 0=35 8=58 15.5=67 16=40 23=58 27=72 32=41
+note 0 3.85 F#2 84
+play current 4 transpose=-4
+play current 8 transpose=3
+play current 12 transpose=-2
+note 16 2.85 B1 97
+note 19.5 0.32 B2 74
+play current 20 transpose=-5
+play current 24 transpose=-4
+play current 28 transpose=-2
+note 32 2.7 F#2 96
+
+track air 3 0:89 volume=80 pan=67 reverb=57 chorus=47 depth=24
+patch cutoff_hz=840 unison_voices=5 unison_detune_cents=18 osc2_level=0.2 sub_level=0
+patch attack=0.21 release=0.82 lfo_rate=0.32 lfo_filter_amt=104
+curve timbre 0=23 4=60 8=49 11.5=72 15.96=35 16=22 23.85=83 24=53 31=72 34=25
+curve expression 0=80 3.9=120 7.95=99 15=94 17=113 22=90 24=111 31=100 34=68
+note 0 3.8 A3,C#4,E4,G#4 74
+note 4 3.8 A3,C#4,E4,F#4 76
+note 8 3.8 G#3,B3,C#4,E4 74
+note 12 3.8 G#3,B3,C#4,F#4 79
+note 16 3.8 A3,C#4,D4,F#4 84
+note 20 3.8 B3,D#4,E4,G#4 82
+note 24 3.8 A3,C#4,E4,F#4 72
+note 28 1.9 A3,B3,C#4,F#4 75
+note 30 1.88 G#3,B3,D4,F#4 79
+note 32 2.9 A3,C#4,E4,G#4 72
+
+track pulse 4 0:80 volume=86 pan=69 reverb=51 chorus=24 bend_range=7
+patch osc1_wave=4 osc1_width=0.29 osc2_wave=1 osc2_level=0.51 sub_level=0.09
+patch resonance_q=0.88 lfo_depth_cents=3 cutoff_hz=1150 filter_env_amt=260 release=0.22
+curve timbre 7=36 12=62 15=52 20=39 23=62 27=73 30=51 33=38
+curve bend 7.74=-200 7.87=0 10=0 10.27=100 10.44=0 15.06=0 15.39=-85 15.7=0 23.48=0 23.76=-500 24.09=0 31.13=0 31.35=145 31.6=0
+note 7.75 0.19 E5 76
+note 8 1.35 C#5 101
+note 9.53 0.32 B4 89
+note 10 0.86 A4 97
+note 11.23 0.16 E4 75
+note 11.5 0.35 G#4 86
+note 12 1.36 B4 100
+note 13.54 0.27 G#4 82
+note 14 1.47 F#4 94
+note 20.75 0.58 E4 80
+note 21.51 0.33 G#4 83
+note 22 0.83 B4 91
+note 23.76 1.48 C#5 104
+note 25.5 0.4 E5 96
+note 26 0.87 F#5 103
+note 27.26 0.18 C#5 71
+note 27.52 0.25 A4 88
+note 28 1.3 B4 92
+note 29.5 0.31 A4 83
+note 30 1.56 G#4 101
+note 32 1.87 F#4 84
+
+track beat 9 drums volume=94 reverb=20
+note 3.51 0.1 42 44
+note 3.76 0.1 42 62
+play grid 4 repeat=3
+note 16 0.1 36 104
+note 17 0.1 37 66
+note 18.51 0.1 42 68
+note 19.02 0.1 37 75
+note 19.52 0.1 39 53
+note 19.76 0.1 39 74
+play grid 20 repeat=2
+note 28 0.1 36 109
+note 28.51 0.1 46 66
+note 29.02 0.1 39 87
+note 29.5 0.1 36 80
+note 30 0.1 36 95
+note 30.55 0.1 42 71
+note 31 0.1 39 96
+note 32 0.1 36 103

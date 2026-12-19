@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "CLI for listing instruments, previewing notes/chords/demos, rendering MIDI/SHS scores to WAV, and benchmarking"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Agent tools for patch design, performance sessions, MIDI/SHS rendering and audio analysis"
 
 [[bin]]
 name = "sound-hall"
